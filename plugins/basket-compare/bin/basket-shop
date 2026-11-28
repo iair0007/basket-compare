@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""basket-shop: the scripted shop steps, on PATH like basket-browser.
+
+    basket-shop store <args>   = skills/shop/scripts/storeapi.py <args>   (store adapters: detect, preflight, cart, ...)
+    basket-shop fast <args>    = skills/shop/scripts/fastshop.py <args>   (search, research, fill, fix, remember, lock, release)
+    basket-shop doctor [--browser]                                         (is everything in place? one fix per problem)
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCRIPTS = os.path.join(HERE, "..", "skills", "shop", "scripts")
+TOOLS = {"store": "storeapi.py", "fast": "fastshop.py", "doctor": "doctor.py"}
+
+if len(sys.argv) < 2 or sys.argv[1] not in TOOLS:
+    print(__doc__.strip())
+    sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 2)
+path = os.path.join(SCRIPTS, TOOLS[sys.argv[1]])
+os.execv(sys.executable, [sys.executable, path] + sys.argv[2:])

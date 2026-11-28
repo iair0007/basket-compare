@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""basket-browser: one real browser per supermarket, driven from the shell.
+
+    basket-browser <chain> open [url]     open the chain's browser (its saved login profile) or go to url
+    basket-browser <chain> <command> ...  any playwright-cli command in that chain's browser
+                                          (snapshot, click e12, fill e5 "milk", goto <url>, eval "...", close)
+    basket-browser list                   which chain browsers are open
+    basket-browser close-all              close every chain browser
+
+Wraps Microsoft's Playwright CLI (`npx @playwright/cli`). Each chain gets its own named session `bc-<chain>` and
+its own persistent profile in DATA/browser/<chain>/ (DATA = ~/.basket-compare or $BASKET_COMPARE_HOME), so a login
+done once is kept. Nothing runs between runs: a browser exists only while it is open.
+Override the CLI package with $BASKET_COMPARE_PW_CLI (default @playwright/cli@0.1).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "skills", "shop", "scripts"))
+import userdata  # noqa: E402
+
+PKG = os.environ.get("BASKET_COMPARE_PW_CLI", "@playwright/cli@0.1")
+KEY_RE = re.compile(r"^[a-z0-9]+$")
+
+
+def die(msg, code=2):
+    print(f"basket-browser: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def workdir():
+    # One fixed folder for every chain: playwright-cli scopes sessions to the working folder,
+    # and its snapshot / log files land here instead of in the user's project.
+    d = os.path.join(userdata.data_dir(), "browser-work")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cli(args, capture=False):
+    if not shutil.which("npx"):
+        die("npx not found: install Node.js LTS from https://nodejs.org and try again")
+    wd = workdir()
+    p = subprocess.run(["npx", "-y", PKG] + args, cwd=wd, capture_output=True, text=True)
+    if capture:
+        return p
+    # Make the snapshot / log file links absolute, so agents can read them from any folder.
+    out = re.sub(r"\]\((\.playwright-cli/)", lambda m: "](" + os.path.join(wd, m.group(1)), p.stdout)
+    out = re.sub(r"(^|\s)(\.playwright-cli/)", lambda m: m.group(1) + os.path.join(wd, m.group(2)), out)
+    sys.stdout.write(out)
+    sys.stderr.write(p.stderr)
+    return p.returncode
+
+
+def prune_old_files(days=2):
+    """Snapshot and console files pile up in the work folder: drop the ones older than `days`."""
+    import time
+    d = os.path.join(workdir(), ".playwright-cli")
+    if not os.path.isdir(d):
+        return
+    cutoff = time.time() - days * 86400
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        try:
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass
+
+
+def open_sessions():
+    p = cli(["--json", "list"], capture=True)
+    try:
+        return {b["name"]: b for b in json.loads(p.stdout).get("browsers", []) if b.get("status") == "open"}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] == "list":
+        names = sorted(n[3:] for n in open_sessions() if n.startswith("bc-"))
+        print(json.dumps({"open": names}))
+        return 0
+    if argv[0] == "close-all":
+        rc = 0
+        for n in open_sessions():
+            if n.startswith("bc-"):
+                rc |= cli([f"-s={n}", "close"])
+        return rc
+    key = argv[0]
+    if not KEY_RE.match(key):
+        die(f"bad chain key {key!r}: lowercase letters and digits only")
+    if len(argv) < 2:
+        die("missing command, e.g. `basket-browser %s snapshot`" % key)
+    session = f"bc-{key}"
+    cmd, rest = argv[1], argv[2:]
+    if cmd == "open":
+        prune_old_files()
+        if session in open_sessions():
+            return cli([f"-s={session}", "goto"] + rest) if rest else cli([f"-s={session}", "snapshot"])
+        profile = os.path.join(userdata.data_dir(), "browser", key)
+        os.makedirs(profile, exist_ok=True)
+        return cli([f"-s={session}", "open"] + rest + ["--headed", f"--profile={profile}"])
+    if cmd in ("delete-data", "kill-all", "close-all", "attach", "install", "install-browser"):
+        die(f"`{cmd}` is not allowed through basket-browser")
+    return cli([f"-s={session}", cmd] + rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

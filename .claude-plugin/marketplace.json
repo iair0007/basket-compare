@@ -1,0 +1,14 @@
+{
+  "name": "basket-compare",
+  "owner": {"name": "iair0007"},
+  "metadata": {"description": "Fill your online supermarket carts in parallel and see where your basket is cheapest - any country."},
+  "plugins": [
+    {
+      "name": "basket-compare",
+      "source": "./plugins/basket-compare",
+      "description": "Researches the online supermarkets that deliver to your area, fills a cart at each from one list, receipt or existing cart, and compares the real totals. Never checks out.",
+      "version": "1.0.0",
+      "license": "MIT"
+    }
+  ]
+}
