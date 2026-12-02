@@ -15,6 +15,7 @@
                                                read every cart back and write RUN/results/<chain>.json
                                                (the same shape as the fill-cart agent's result)
                                                --dry-run: print the cart changes only
+    fastshop.py slots RUN --chains a --delivery JSON   read the delivery windows again into the chains' results
     fastshop.py fix RUN                        apply the `set_qty` / `remove` fixes from `cartcheck.py review` at
                                                chains filled by adapters, then rewrite their results
     fastshop.py remember RUN                   save the products chosen in RUN/results/*.json as picks for next
@@ -48,6 +49,7 @@ from cartcheck import has_claim, kg_of, money  # noqa: E402
 
 C2 = Decimal("0.01")
 LETTERS = string.ascii_lowercase
+SHOW = 12            # options per item and store shown to the picker
 
 
 # ---------- files ----------
@@ -73,10 +75,10 @@ def picks_path():
 
 
 def run_items(run):
-    items = load(os.path.join(run, "items.json"), []) or []
+    items = [clean_barcode(it) for it in load(os.path.join(run, "items.json"), []) or []]
     usual = load(os.path.join(run, "usual.json"), []) or []
     for u in usual:
-        u = dict(u)
+        u = clean_barcode(dict(u))
         u["check"] = True
         u.setdefault("qty", "1")
         u.setdefault("unit", "unit")
@@ -92,6 +94,20 @@ def norm_text(s):
     return re.sub(r"\s+", " ", s).strip()
 
 
+def valid_barcode(b):
+    """A real product barcode (EAN-8 / UPC-A / EAN-13 / GTIN-14): 8-14 digits. Stores also print short PLU codes for
+    loose produce ("134" = bananas) and their own product ids; those are not barcodes and match other products."""
+    b = str(b or "").strip()
+    return b if re.fullmatch(r"\d{8,14}", b) and len(set(b)) > 1 else ""
+
+
+def clean_barcode(obj):
+    """Drop a barcode that is not one (in place); returns obj."""
+    if isinstance(obj, dict) and "barcode" in obj:
+        obj["barcode"] = valid_barcode(obj.get("barcode")) or None
+    return obj
+
+
 def item_key(it):
     if it.get("barcode"):
         return "bc:" + str(it["barcode"])
@@ -99,7 +115,14 @@ def item_key(it):
 
 
 def memory():
-    return load(picks_path(), {"items": {}}) or {"items": {}}
+    """The remembered picks, without fake barcodes an older version stored (a produce code like "134" sent to
+    another store as a barcode returned unrelated products)."""
+    mem = load(picks_path(), {"items": {}}) or {"items": {}}
+    for e in mem.setdefault("items", {}).values():
+        e["barcodes"] = [b for b in e.get("barcodes") or [] if valid_barcode(b)]
+        for rec in (e.get("chains") or {}).values():
+            clean_barcode(rec)
+    return mem
 
 
 def remember_lines(mem, items_by_id, chain, lines, when):
@@ -109,15 +132,16 @@ def remember_lines(mem, items_by_id, chain, lines, when):
             continue
         e = mem["items"].setdefault(item_key(it), {"name": it.get("name"), "barcodes": [], "chains": {}})
         rec = {"id": str(ln["product_code"]), "name": ln.get("product_name"),
-               "barcode": ln.get("barcode"), "match": ln.get("match") or "equivalent",
+               "barcode": valid_barcode(ln.get("barcode")) or None, "match": ln.get("match") or "equivalent",
                "size": ln.get("size"), "when": when}
         # e.g. "12 yogurt cups" bought as 12 single cups for 1 asked pack: keep that ratio for next time
         iq, lq = money(it.get("qty")), money(ln.get("qty"))
         if it.get("unit") != "kg" and ln.get("unit") == "unit" and iq and lq and lq != iq:
             rec["qty_ratio"] = str((lq / iq).normalize())
         e["chains"][chain] = rec
-        if ln.get("barcode") and ln.get("match") in ("exact", "equivalent") and ln["barcode"] not in e["barcodes"]:
-            e["barcodes"].append(str(ln["barcode"]))
+        bc = valid_barcode(ln.get("barcode"))
+        if bc and ln.get("match") in ("exact", "equivalent") and bc not in e["barcodes"]:
+            e["barcodes"].append(bc)
 
 
 # ---------- facts about the asked product ----------
@@ -236,15 +260,109 @@ def memory_queries(chain, items, mem):
     return qs
 
 
+def words_of(name):
+    """Meaningful words of a product name: no numbers, sizes or one-letter words, any script."""
+    return [w for w in norm_text(name).replace(".", " ").replace('"', " ").replace("'", " ").split()
+            if len(w) >= 2 and not re.fullmatch(r"[\d%]+", w)]
+
+
+def same_word(a, b):
+    """Same word allowing plural / gender / prefix endings (banana ~ bananas, a Hebrew singular ~ its plural)."""
+    if a == b:
+        return True
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n >= 3 and n >= min(len(a), len(b)) - 1
+
+
+def relevance(it, p):
+    """(coverage, extra): how much of the asked name the product's name shows (0..1), and how many more words the
+    product has. A product that shows none of the asked words (a search engine's fuzzy filler) scores 0."""
+    want = words_of(it.get("name"))
+    if not want:
+        return 1.0, 0
+    have = words_of(p.get("name"))
+    hit = sum(1 for w in want if any(same_word(w, h) for h in have))
+    extra = sum(1 for h in have if not any(same_word(w, h) for w in want))
+    return hit / len(want), extra
+
+
+def rank_cands(items, cands):
+    """Best match first, so the picker sees real candidates before filler: coverage of the asked words, then fewer
+    extra words (bananas before banana yogurt), then the asked way of selling (by kg or by unit). Stable otherwise."""
+    for it in items:
+        lst = cands.get(it["id"])
+        if not lst or len(lst) < 2:
+            continue
+        want_kg = it.get("unit") == "kg"
+
+        def key(p):
+            cov, extra = relevance(it, p)
+            return (-round(cov, 2), extra, 0 if (p.get("sold_by") == "kg") == want_kg else 1)
+        lst.sort(key=key)
+
+
+def short_name(it):
+    return len(words_of(it.get("name"))) <= 2 and not it.get("barcode")
+
+
+def weak(it, cands):
+    """No candidate shows most of the asked words: the search found filler, not the product."""
+    return not any(relevance(it, p)[0] >= 0.6 for p in cands.get(it["id"]) or [])
+
+
+def toggle_number(w):
+    """The other number of a word: singular <-> plural. Hebrew (-ה/-ות, -ים) and Latin scripts (-s); else None.
+    Some site searches match whole words only (a singular finds the chips and drinks, the plural the fruit)."""
+    if re.fullmatch(r"[\u0590-\u05ff]{3,}", w):
+        if w.endswith("ות") and len(w) > 4:
+            return w[:-2] + "ה"
+        if w.endswith("ים") and len(w) > 4:
+            return w[:-2]
+        if w.endswith("ה"):
+            return w[:-1] + "ות"
+        return w + "ים"
+    if re.fullmatch(r"[a-z]{3,}", w):
+        return w[:-1] if w.endswith("s") else w + "s"
+    return None
+
+
+def number_queries(it):
+    """The asked name with its words in the other number (all words, then the first word alone)."""
+    words = (it.get("name") or "").split()
+    if not words or len(words) > 3:
+        return []
+    flipped = [toggle_number(w) or w for w in words]
+    out = [" ".join(flipped)]
+    if len(words) > 1 and flipped[0] != words[0]:
+        out.append(flipped[0])
+    return [q for q in out if q != text_query(it)]
+
+
 def fallback_queries(it):
+    """Other ways to ask a site's search for the same thing: the name alone, its first two words, each long word
+    alone (longest first), and the longest word without its last letter (singular / plural endings)."""
     name = (it.get("name") or "").strip()
     out = []
-    if name and name != text_query(it):
-        out.append(name)
+
+    def add(q):
+        if q and q != text_query(it) and q not in out:
+            out.append(q)
+    add(name)
+    for q in number_queries(it):
+        add(q)
     words = name.split()
     if len(words) > 2:
-        out.append(" ".join(words[:2]))
-    return out
+        add(" ".join(words[:2]))
+    ws = sorted(set(words_of(name)), key=len, reverse=True)
+    for w in ws[:3]:
+        add(w)
+    if ws and len(ws[0]) >= 4:
+        add(ws[0][:-1])
+    return out[:6]
 
 
 def merge_results(res, cands):
@@ -254,7 +372,7 @@ def merge_results(res, cands):
         have = {p["id"] for p in lst}
         for p in prods or []:
             if p.get("id") and p["id"] not in have:
-                lst.append(p)
+                lst.append(clean_barcode(p))
                 have.add(p["id"])
 
 
@@ -280,10 +398,16 @@ def search_open(chain, items, mem, limit, cands):
             merge_results(storeapi.search(chain, q2, limit), cands)
         q3 = []
         for it in open_items:
-            if not cands.get(it["id"]):
-                q3 += [{"key": f"{it['id']}|fb|{len(q3)}", "q": q, "barcode": None} for q in fallback_queries(it)]
+            if weak(it, cands):
+                qs = fallback_queries(it)
+            elif short_name(it):      # one or two words match many things (banana: the fruit, chips, a drink)
+                qs = number_queries(it)
+            else:
+                continue
+            q3 += [{"key": f"{it['id']}|fb|{len(q3)}", "q": q, "barcode": None} for q in qs]
         if q3:
             merge_results(storeapi.search(chain, q3, limit), cands)
+        rank_cands(items, cands)
     except Exception as e:  # noqa: BLE001
         err = str(e)[:400]
     if not err:
@@ -388,7 +512,7 @@ def write_todo(run, items, chains, auto):
         for c in chains:
             if (auto.get(it["id"]) or {}).get(c):
                 continue
-            opts = (cands[c].get(it["id"]) or [])[:6]
+            opts = (cands[c].get(it["id"]) or [])[:SHOW]
             n += 1
             if not opts:
                 block.append(f"- {c}: (nothing found)")
@@ -471,6 +595,7 @@ def cmd_research(run, chains):
             for iid, lst in fresh.items():          # the new results go first: they answer Claude's question
                 ids = {p["id"] for p in lst}
                 cands[iid] = lst + [p for p in cands.get(iid, []) if p["id"] not in ids]
+            rank_cands([it for it in items if it["id"] in fresh], cands)
         except Exception as e:  # noqa: BLE001
             found[c] = {"error": str(e)[:300]}
             continue
@@ -856,6 +981,45 @@ def alias_to_cart(plan_c, cart):
                 break
 
 
+def delivery_from_slots(raw, want):
+    """The result's `delivery` from an adapter's slot list: the windows on the asked day (the report keeps the ones in
+    the asked hours), the 3 nearest days with a free window when that day has none, or the earliest free window when
+    no day was asked."""
+    want = dict(want or {})
+    date = want.get("date")
+    free = sorted((s for s in raw.get("slots") or [] if s.get("free") is not False),
+                  key=lambda s: (str(s.get("date")), str(s.get("from") or "")))
+    out = dict(want, slots_seen=True, slots_open=None, slots=[], note="delivery windows read, not reserved",
+               cutoff=raw.get("cutoff"))
+    if raw.get("open") is False or (date and raw.get("horizon") and str(date) > str(raw["horizon"])):
+        out["slots_open"] = False
+        return out
+    out["slots_open"] = True
+    if free:
+        out["earliest"] = free[0]
+    if date:
+        out["slots"] = [s for s in raw.get("slots") or [] if str(s.get("date")) == str(date)]
+        if not any(s.get("free") is not False for s in out["slots"]):
+            seen, alts = set(), []
+            for s in free:
+                if str(s["date"]) != str(date) and s["date"] not in seen and len(alts) < 3:
+                    seen.add(s["date"])
+                    alts.append(s)
+            out["alternatives"] = alts
+    return out
+
+
+def read_slots(chain, want):
+    """(delivery dict or None, how) - never raises: a chain whose slots cannot be read is still filled."""
+    try:
+        raw = storeapi.slots(chain)
+    except Exception as e:  # noqa: BLE001
+        return None, "error: " + str(e)[:200]
+    if not raw or raw.get("supported") is False:
+        return None, "unsupported"
+    return delivery_from_slots(raw, want), "read"
+
+
 def fill_chain(run, chain, items_by_id, plan_c, missing_c, mode, delivery, dry=False):
     try:
         cart = storeapi.call(chain, "cart")
@@ -871,9 +1035,17 @@ def fill_chain(run, chain, items_by_id, plan_c, missing_c, mode, delivery, dry=F
             cart = storeapi.call(chain, "cart")
         out = build_result(chain, items_by_id, plan_c, missing_c, cart, removed, pre, res.get("errors"), mode, delivery)
         out["ops"] = len(ops)
+        dv, how = read_slots(chain, delivery)
+        if dv:
+            out["delivery"] = dv
+        elif how.startswith("error"):
+            out["delivery"]["note"] = "delivery windows could not be read (" + how + "): pick one at checkout"
+        else:
+            out["delivery"]["note"] = ("this store's adapter cannot read delivery windows yet (learn them: MODE "
+                                       "learn_slots); pick one at checkout")
         save(os.path.join(run, "results", f"{chain}.json"), out)
         return chain, {"status": out["status"], "lines": len(out["lines"]), "missing": [m["item_id"] for m in out["missing"]],
-                       "removed": len(removed), "ops": len(ops), "errors": res.get("errors") or []}
+                       "removed": len(removed), "ops": len(ops), "errors": res.get("errors") or [], "slots": how}
     except Exception as e:  # noqa: BLE001
         return chain, {"status": "error", "error": str(e)[:400]}
 
@@ -885,6 +1057,21 @@ def cmd_fill(run, chains, mode, delivery, dry=False):
         out = dict(ex.map(lambda c: fill_chain(run, c, by_id, plan[c], missing[c], mode, delivery, dry), chains))
     if not dry:
         cmd_remember(run)
+    return out
+
+
+def cmd_slots(run, chains, delivery):
+    """Read the delivery windows again for chains already filled (e.g. right after their adapter learned `slots`) and
+    put them into RUN/results/<chain>.json."""
+    out = {}
+    for c in chains:
+        path = os.path.join(run, "results", f"{c}.json")
+        res = load(path, None)
+        dv, how = read_slots(c, delivery)
+        if res is not None and dv:
+            res["delivery"] = dv
+            save(path, res)
+        out[c] = how if res is not None else "no result file yet: run fill first"
     return out
 
 
@@ -948,18 +1135,18 @@ def cmd_remember(run):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("cmd", choices=["search", "research", "fill", "fix", "remember", "lock", "release"])
+    ap.add_argument("cmd", choices=["search", "research", "fill", "fix", "remember", "lock", "release", "slots"])
     ap.add_argument("--force", action="store_true", help="take over carts that another run holds")
     ap.add_argument("run")
     ap.add_argument("--chains", default="")
     ap.add_argument("--cart", choices=["clean", "keep"], default="clean")
     ap.add_argument("--delivery", default="{}")
-    ap.add_argument("--limit", type=int, default=6)
+    ap.add_argument("--limit", type=int, default=12)
     ap.add_argument("--dry-run", action="store_true", help="fill: print the cart changes, change nothing")
     a = ap.parse_args(argv)
     run = os.path.abspath(a.run)
     chains = [c for c in a.chains.split(",") if c]
-    if a.cmd in ("search", "research", "fill", "lock") and not chains:
+    if a.cmd in ("search", "research", "fill", "lock", "slots") and not chains:
         ap.error("--chains is required")
     if a.cmd == "release":
         print(json.dumps({"released": runlock.release(run)}))
@@ -968,7 +1155,7 @@ def main(argv=None):
     if a.cmd == "fix":
         held = [f[:-5] for f in os.listdir(os.path.join(run, "results"))
                 if f.endswith(".json") and f.count(".") == 1] if os.path.isdir(os.path.join(run, "results")) else []
-    if a.cmd != "remember" and not (a.cmd == "fill" and a.dry_run):
+    if a.cmd not in ("remember", "slots") and not (a.cmd == "fill" and a.dry_run):
         busy = runlock.acquire(run, held, force=a.force)
         if busy:
             print(json.dumps({"error": runlock.message(busy), "busy": busy}, ensure_ascii=False, indent=1))
@@ -981,6 +1168,8 @@ def main(argv=None):
         out = cmd_research(run, chains)
     elif a.cmd == "fill":
         out = cmd_fill(run, chains, a.cart, json.loads(a.delivery or "{}"), a.dry_run)
+    elif a.cmd == "slots":
+        out = cmd_slots(run, chains, json.loads(a.delivery or "{}"))
     elif a.cmd == "fix":
         out = cmd_fix(run)
     else:

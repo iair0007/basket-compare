@@ -36,3 +36,9 @@ browser profile is created the first time its window opens (`basket-browser <key
 `basket-browser <key> close` if its window is open. Ask before deleting the saved login profile `DATA/browser/<key>/`;
 keep it by default. A chain's own learned adapter in `DATA/adapters/` may serve other chains on the same platform:
 leave it.
+
+## Old installs
+Versions before 2.1 registered one MCP server per chain (`shop-<key>` in `claude mcp list`). They are no longer used
+and cost memory in every session: if `claude mcp list` shows `shop-*` servers whose command contains
+`.basket-compare/browser`, offer to remove them with `claude mcp remove --scope user shop-<key>` (the profiles in
+`DATA/browser/` stay; if a site asks to log in again, run `shop-login`).

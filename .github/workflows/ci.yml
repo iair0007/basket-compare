@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (py${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.9", "3.11", "3.13"]
+        include:
+          - os: macos-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test dependency
+        run: python -m pip install pytest
+      - name: Run tests
+        run: python -m pytest -q plugins/basket-compare/tests
+
+  lint:
+    name: lint and manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Ruff (syntax errors, undefined names, unused imports and variables)
+        run: |
+          python -m pip install ruff
+          ruff check --select E9,F63,F7,F82,F401,F811,F841 plugins
+      - name: Scripts compile on the oldest supported Python grammar
+        run: |
+          python - <<'PY'
+          import ast, glob
+          files = glob.glob("plugins/**/*.py", recursive=True) + ["plugins/basket-compare/bin/basket-shop",
+                                                                   "plugins/basket-compare/bin/basket-browser"]
+          for f in files:
+              ast.parse(open(f, encoding="utf-8").read(), filename=f, feature_version=(3, 9))
+          print(f"{len(files)} files parse as Python 3.9")
+          PY
+      - name: JavaScript parses
+        run: node --check plugins/basket-compare/skills/shop/scripts/probe.js
+      - name: Manifests are valid and agree on the version
+        run: |
+          python - <<'PY'
+          import json
+          plugin = json.load(open("plugins/basket-compare/.claude-plugin/plugin.json"))
+          market = json.load(open(".claude-plugin/marketplace.json"))
+          listed = market["plugins"][0]
+          assert listed["name"] == plugin["name"], (listed["name"], plugin["name"])
+          assert listed["version"] == plugin["version"], (listed["version"], plugin["version"])
+          print("manifests ok, version", plugin["version"])
+          PY
+      - name: Skills have a name and a description
+        run: |
+          python - <<'PY'
+          import glob, re
+          for f in sorted(glob.glob("plugins/basket-compare/skills/*/SKILL.md")):
+              head = open(f, encoding="utf-8").read().split("---")[1]
+              assert re.search(r"^name:\s*\S+", head, re.M) and re.search(r"^description:\s*\S+", head, re.M), f
+              print("ok", f)
+          PY
+      - name: The repository holds no personal data
+        run: |
+          if git grep -nIE '/Users/[A-Za-z0-9_.-]+/|/home/[a-z][a-z0-9_-]+/' -- . ':!.github' ':!tools'; then
+            echo "::error::a local path is committed"; exit 1
+          fi

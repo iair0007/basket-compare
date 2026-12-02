@@ -255,3 +255,68 @@ def test_search_keeps_other_chains_picks(tmp_path, monkeypatch):
     assert fs.load(str(run / "match" / "picks.json")) == {"i1": {"old": "a"}}
     assert fs.load(str(run / "match" / "auto.json")) == {"i1": {"old2": {"id": "1"}}}
     assert out["auto"] == 0 and out["todo"] == 1
+
+
+# ---------- search quality ----------
+
+def test_only_real_barcodes_are_used():
+    assert fs.valid_barcode("7290107936309") and fs.valid_barcode("12345678")
+    # a produce code or a site id is not a barcode: sent as one it returned unrelated products
+    assert not fs.valid_barcode("134") and not fs.valid_barcode("") and not fs.valid_barcode("11111111")
+
+
+def test_memory_drops_fake_barcodes(tmp_path, monkeypatch):
+    monkeypatch.setenv("BASKET_COMPARE_HOME", str(tmp_path))
+    (tmp_path / "picks.json").write_text(json.dumps({"items": {"banana||": {
+        "name": "banana", "barcodes": ["134", "7296073552086"],
+        "chains": {"a": {"id": "1", "barcode": "134"}}}}}))
+    e = fs.memory()["items"]["banana||"]
+    assert e["barcodes"] == ["7296073552086"] and e["chains"]["a"]["barcode"] is None
+
+
+def test_candidates_are_ranked_by_the_asked_words():
+    it = {"id": "i1", "name": "בננה", "unit": "kg"}
+    cands = {"i1": [prod(id="a", name="דנונה יווני 130 גר"), prod(id="b", name="משקה חלב בננה 1 ליטר"),
+                    prod(id="c", name="בננה מובחרת", sold_by="kg")]}
+    fs.rank_cands([it], cands)
+    assert [p["id"] for p in cands["i1"]] == ["c", "b", "a"]
+    assert fs.weak(it, {"i1": [prod(id="a", name="דנונה יווני 130 גר")]})
+
+
+def test_word_numbers_and_variant_queries():
+    assert fs.same_word("בננה", "בננות") and fs.same_word("banana", "bananas") and not fs.same_word("בננה", "דנונה")
+    assert fs.number_queries({"name": "בננה"}) == ["בננות"]            # some searches match whole words only
+    assert "bananas" in fs.fallback_queries({"name": "banana"})
+    assert fs.fallback_queries({"name": "תפוח עץ פינק"})[0] == "תפוחים עץ פינקים" or "תפוח" in fs.fallback_queries({"name": "תפוח עץ פינק"})
+
+
+# ---------- delivery windows ----------
+
+SLOTS = {"slots": [{"date": "2026-12-03", "from": "08:00", "to": "10:00", "free": False},
+                   {"date": "2026-12-04", "from": "08:00", "to": "10:00", "free": True, "fee": 10},
+                   {"date": "2026-12-04", "from": "10:00", "to": "12:00", "free": True}], "horizon": "2026-12-16"}
+
+
+def test_slots_on_the_asked_day_and_alternatives():
+    d = fs.delivery_from_slots(SLOTS, {"date": "2026-12-04", "window": "any"})
+    assert d["slots_seen"] and d["slots_open"] and len(d["slots"]) == 2 and "alternatives" not in d
+    full = fs.delivery_from_slots(SLOTS, {"date": "2026-12-03", "window": "any"})      # the day is full
+    assert [a["date"] for a in full["alternatives"]] == ["2026-12-04"]
+    assert fs.delivery_from_slots(SLOTS, {"date": None})["earliest"]["date"] == "2026-12-04"
+    assert fs.delivery_from_slots(SLOTS, {"date": "2026-12-30"})["slots_open"] is False   # beyond what the site opens
+
+
+def test_report_reads_adapter_slots():
+    import report
+    d = fs.delivery_from_slots(SLOTS, {"date": "2026-12-04", "window": "morning"})
+    assert report.delivery_of({"delivery": d}, {"date": "2026-12-04", "window": "morning"})["can"] is True
+    d = fs.delivery_from_slots(SLOTS, {"date": "2026-12-03", "window": "any"})
+    assert report.delivery_of({"delivery": d}, {"date": "2026-12-03", "window": "any"})["can"] is False
+
+
+def test_adapter_without_slots_method_is_reported_unsupported(tmp_path, monkeypatch):
+    monkeypatch.setenv("BASKET_COMPARE_HOME", str(tmp_path))
+    (tmp_path / "adapters").mkdir()
+    (tmp_path / "adapters" / "a.js").write_text("({name:'a', async search(page){}, async cart(page){}})")
+    (tmp_path / "adapters" / "b.js").write_text("({name:'b', async slots(page, opts){ return {slots: []}; }})")
+    assert not sa.adapter_has("a", "slots") and sa.adapter_has("b", "slots")

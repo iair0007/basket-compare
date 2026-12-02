@@ -35,6 +35,7 @@ is `async` and gets Playwright's `page` as its first argument. Use `page.evaluat
   async search(page, queries, opts) { /* queries: [{key, q, barcode}] -> {key: [Product]} */ },
   async cart(page) { /* -> Cart */ },
   async apply(page, ops) { /* ops: [{op: "add"|"set"|"remove", id, ref, qty, unit}] -> {done: [...], errors: [...]} */ },
+  async slots(page, opts) { /* optional: delivery windows, read-only -> Slots (see below) */ },
 })
 ```
 
@@ -90,6 +91,19 @@ exclude sales tax, give the prices without tax and say so in the `cart` note: ev
 A delivery fee, deposit or coupon that the site shows as a cart line is not a product line: leave it out of `lines`
 and report it in `delivery_fee` / `discounts`. Fields the site does not show (`min_order`, `free_delivery_from`) stay
 null; the user's fee table (`basket-shop store fees`) fills them in.
+
+### slots (optional, read-only)
+`slots(page, {from: "YYYY-MM-DD", days, cities, postal, country})` returns the delivery windows the site offers for the
+next `days` days, so a run can tell whether a store delivers on the asked day (today and tomorrow included):
+```json
+{"slots": [{"date": "YYYY-MM-DD", "from": "08:00", "to": "10:00", "free": true, "fee": 9.9}],
+ "open": true, "horizon": "YYYY-MM-DD or null (last day the site opens yet)", "cutoff": "order by 11:00, or null"}
+```
+`free` is false for a full window (greyed out), `fee` is that window's own delivery price when the site shows one.
+Most sites list their windows through a JSON call the delivery-time picker makes (GET, or a POST that only *asks*);
+call that. **Read only: never select, reserve or confirm a window, never change the address** - many sites hold a
+window the moment it is chosen. When the picker can only be reached by starting checkout, leave `slots` out; the run
+then says the windows could not be read.
 
 ### apply
 Runs the ops in order and **waits until the site saved them** (server answered / app finished syncing).

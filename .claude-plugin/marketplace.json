@@ -7,7 +7,7 @@
       "name": "basket-compare",
       "source": "./plugins/basket-compare",
       "description": "Researches the online supermarkets that deliver to your area, fills a cart at each from one list, receipt or existing cart, and compares the real totals. Never checks out.",
-      "version": "1.0.0",
+      "version": "2.6.0",
       "license": "MIT"
     }
   ]

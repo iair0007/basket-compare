@@ -8,10 +8,10 @@ RUN_JSON:
   {"date": "2026-11-22",
    "delivery": {"date": "2026-11-26" or null, "window": "any|morning|afternoon|evening|HH:MM-HH:MM"},  # optional
    "items": [...normalized list items...],
-   "chains": {"lidl": {"name": "...", "name_en": "..."}, ...},       # optional, for labels
+   "chains": {"carrefour": {"name": "...", "name_en": "..."}, ...},       # optional, for labels
    "currency_symbol": "€", "language": "es",                              # from the profile
    "results": [...fill-cart results...],
-   "source_chain": "lidl" or null,                                    # cart copied from this chain
+   "source_chain": "carrefour" or null,                                    # cart copied from this chain
    "usual": [...history.py usual output...],                               # optional
    }
 Writes the page (default DATA/reports/shop-<date>-<HHMM>.html) and prints a JSON summary.
@@ -280,6 +280,41 @@ def coupon_at(coupons, chain, s):
     return best
 
 
+def _median(v):
+    v = sorted(v)
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def estimate_missing(chains, cost, item_ids):
+    """Price of each item at the chains that do not have it, so every store is ranked on the whole list instead of
+    only on what all of them stock. Estimate = the other stores' price for that item, each divided by that store's
+    price level, times this store's level. A store's level is the median ratio of its prices to the all-store median
+    on the items at least two stores sell (1 when fewer than 3 are shared). Returns {chain: {item_id: Decimal}}; an item no store has
+    gets none. Estimates are only ever shown as estimates ("~") and never used to split an order."""
+    pos = lambda c, i: i in cost[c] and cost[c][i]["total"] is not None and cost[c][i]["total"] > 0
+    # a store's level = median of its price / the median price of all stores that have the item, on shared items
+    ref0 = {}
+    for i in item_ids:
+        have = [cost[o][i]["total"] for o in chains if pos(o, i)]
+        if len(have) >= 2:
+            ref0[i] = _median(have)
+    level = {}
+    for c in chains:
+        ratios = [cost[c][i]["total"] / r for i, r in ref0.items() if pos(c, i)]
+        level[c] = _median(ratios) if len(ratios) >= 3 else Decimal(1)
+    est = {c: {} for c in chains}
+    for i in item_ids:
+        have = [o for o in chains if pos(o, i)]
+        if not have:
+            continue
+        ref = _median([cost[o][i]["total"] / level[o] for o in have])
+        for c in chains:
+            if i not in cost[c]:
+                est[c][i] = (ref * level[c]).quantize(Decimal("0.01"))
+    return est
+
+
 def best_plan(run, items, good, cost, common, deliv):
     """Cheapest way to buy the common items: one cart, or two carts at two chains.
 
@@ -298,6 +333,9 @@ def best_plan(run, items, good, cost, common, deliv):
     cat = {it["id"]: it.get("category") or "other" for it in items}
     ok_day = lambda c: deliv.get(c, {}).get("can") is not False
     allowed = lambda c, i: ok_day(c) and i in cost[c] and cat[i] not in avoid.get(c, ())
+    # an estimated price (the store lacks the item) can sit in a single cart's total, but an item is never assigned
+    # to a store in a split unless the store really sells it
+    real = lambda c, i: allowed(c, i) and not cost[c][i].get("est")
     price = lambda c, i: cost[c][i]["total"]
     blocked = {}
     # no delivery time chosen on a site often leaves its fee unknown: then compare on the products only (as the
@@ -317,7 +355,9 @@ def best_plan(run, items, good, cost, common, deliv):
         site = money(r.get("cart_total_site"))
         guess = (f == 0 and money(r.get("free_delivery_from")) is None and money(r.get("delivery_fee_base")) is None
                  and site is not None and s < site)  # free for the full cart, threshold unknown
-        return {"chain": c, "fee_guess": guess, "ids": list(ids), "subtotal": s, "fee": f, "coupon": cp, "coupon_text": ctext,
+        est_ids = [i for i in ids if cost[c][i].get("est")]
+        return {"chain": c, "fee_guess": guess, "ids": list(ids), "est_ids": est_ids,
+                "est_total": sum((price(c, i) for i in est_ids), Decimal(0)), "subtotal": s, "fee": f, "coupon": cp, "coupon_text": ctext,
                 "total": s + (f if fees_known else 0) - cp, "free_from": money(r.get("free_delivery_from")), "min_order": mo}
 
     options = []
@@ -360,7 +400,7 @@ def best_plan(run, items, good, cost, common, deliv):
         if not fees_known:
             pairs_blocked.append({"chains": [a, b], "ids": [], "why": T("delivery fees unknown")})
             continue
-        lack = [i for i in common if not allowed(a, i) and not allowed(b, i)]
+        lack = [i for i in common if not real(a, i) and not real(b, i)]
         if lack:
             pairs_blocked.append({"chains": [a, b], "ids": lack,
                                   "why": T("{n} item(s) neither store has", n=len(lack))})
@@ -371,7 +411,7 @@ def best_plan(run, items, good, cost, common, deliv):
         best = None
         for ta in sorted(marks(a)):
             for tb in sorted(marks(b)):
-                x = {i: a if allowed(a, i) and (not allowed(b, i) or price(a, i) <= price(b, i)) else b for i in common}
+                x = {i: a if real(a, i) and (not real(b, i) or price(a, i) <= price(b, i)) else b for i in common}
                 if not (push(x, a, b, ta) and push(x, b, a, tb)):
                     continue
                 cur, moved = ev(x, a, b), True
@@ -379,7 +419,7 @@ def best_plan(run, items, good, cost, common, deliv):
                     moved = False
                     for i in common:
                         o = b if x[i] == a else a
-                        if not allowed(o, i):
+                        if not real(o, i):
                             continue
                         old, x[i] = x[i], o
                         n = ev(x, a, b)
@@ -460,14 +500,23 @@ def build(run):
     common = [it["id"] for it in items if chains and all(like(c, it["id"]) for c in chains)]
     coverage = (Decimal(len(common)) / len(items) * 100) if items else Decimal(0)
 
+    found_any = [it["id"] for it in items if any(it["id"] in cost[c] for c in chains)]
+    est = estimate_missing(chains, cost, found_any)
+    cost_full = {c: dict(cost[c], **{i: {"total": v, "raw": v, "est": True, "match": "estimate", "name": "", "url": None,
+                                          "unit": None, "weight": None, "promo": None, "note": None, "size": None,
+                                          "sf": None, "kg": False, "lines": 0, "qty": ""} for i, v in est[c].items()})
+                 for c in chains}
     ranking = []
     for c in chains:
         sub = sum((cost[c][i]["total"] for i in common), Decimal(0))
+        # the whole list: what the store has at its own prices, what it lacks estimated from the other stores
+        full = sum((cost[c][i]["total"] for i in cost[c]), Decimal(0)) + sum(est[c].values(), Decimal(0))
         # same rule as the plan (fee_at): the fee the site showed belongs to the cart it showed it for, not to every size
         rc = next(r for r in good if r["chain"] == c)
-        fee[c] = fee_at(rc, sub) if fee[c] is not None or money(rc.get("delivery_fee_base")) is not None else None
-        ranking.append({"chain": c, "common_total": sub, "fee": fee[c],
-                        "with_fee": sub + (fee[c] or 0),
+        fee[c] = fee_at(rc, full) if fee[c] is not None or money(rc.get("delivery_fee_base")) is not None else None
+        ranking.append({"chain": c, "common_total": sub, "fee": fee[c], "full_total": full,
+                        "est_n": len(est[c]), "est_total": sum(est[c].values(), Decimal(0)),
+                        "with_fee": full + (fee[c] or 0),
                         "cart_total_site": money(next(r for r in good if r["chain"] == c).get("cart_total_site")),
                         "covered": sum(1 for it in items if it["id"] in cost[c]),
                         "similar": similar[c],
@@ -475,11 +524,14 @@ def build(run):
                         "discounts": next(r for r in good if r["chain"] == c).get("cart_discounts") or []})
     # a missing fee is not zero: if any fee is unknown, rank on products only (and say so)
     fees_known = all(x["fee"] is not None for x in ranking)
-    key = "with_fee" if fees_known else "common_total"
+    key = "with_fee" if fees_known else "full_total"
     for x in ranking:
         x["rank_total"] = x[key]
     ranking.sort(key=lambda x: x["rank_total"])
-    winner = ranking[0]["chain"] if ranking and coverage >= 90 and len(ranking) > 1 else None
+    # a winner when the stores hold (almost) the same list, or when the exact comparison on the shared items and the
+    # estimated one on the whole list name the same store
+    exact_best = min(ranking, key=lambda x: x["common_total"])["chain"] if ranking and common else None
+    winner = (ranking[0]["chain"] if len(ranking) > 1 and (coverage >= 90 or ranking[0]["chain"] == exact_best) else None)
 
     # best plan: one cart or two (fees by free-delivery threshold, minimum order, your coupons, avoid rules, delivery day)
     want = run.get("delivery") or {}
@@ -487,13 +539,13 @@ def build(run):
     for r in results:
         if r.get("status") == "no_slot":
             deliv[r["chain"]]["can"] = False
-    plan = best_plan(run, items, good, cost, common, deliv if want.get("date") else {})
-    # whole list: every item found in at least one cart, bought at one store or split across two
-    found_any = [it["id"] for it in items if any(it["id"] in cost[c] for c in chains)]
-    plan_full = (best_plan(run, items, good, cost, found_any, deliv if want.get("date") else {})
-                 if len(chains) > 1 and len(found_any) > len(common) else None)
-    if plan_full:
-        plan_full["full"] = True
+    # the plan covers the whole list (every item found in at least one cart): a single cart prices what its store lacks
+    # with an estimate, a split only buys items where they are sold. `plan_exact` = the same on the items every store
+    # has, no estimates at all (the exact side note)
+    dv = deliv if want.get("date") else {}
+    plan = best_plan(run, items, good, cost_full, found_any, dv)
+    plan_exact = (best_plan(run, items, good, cost, common, dv)
+                  if len(chains) > 1 and len(found_any) > len(common) else None)
 
     # items not in every cart: left out of the comparison so every store is compared on the same products
     left_out = []
@@ -596,7 +648,7 @@ def build(run):
                                      "promo": ln.get("promo_text")})
 
     return dict(items=items, label=label, results=results, good=good, cost=cost, chains=chains, common=common,
-                coverage=coverage, ranking=ranking, fees_known=fees_known, winner=winner, plan=plan, plan_full=plan_full,
+                coverage=coverage, ranking=ranking, fees_known=fees_known, winner=winner, plan=plan, plan_exact=plan_exact, est=est,
                 found_any=found_any, gaps=gaps[:5], deals=deals, offers=offers, left_out=left_out, issues=issues,
                 want=want, deliv=deliv, deliver_best=deliver_best, expiring=expiring,
                 source=run.get("source_chain"), flags=run.get("price_flags") or [], date=run.get("date"))
@@ -736,13 +788,12 @@ def render(d):
     btn = lambda c, cls="btn": (f"<a class='{cls}' href='{esc(cart_url[c])}' target='_blank' rel='noopener'>"
                                 + T("Open {store} cart", store=bdi(L(c))) + " ↗</a>" if c in cart_url else "")
     n_items, common = len(items), set(d["common"])
-    pf, ps = d["plan_full"], d["plan"]
-    # main answer: the items every store has (a fair comparison on the same products); items missing somewhere are
-    # listed apart ("left out"), with where to get them. The whole-list plan is only the fallback.
-    p = ps if ps and ps.get("pick") else pf
+    pe, ps = d["plan_exact"], d["plan"]
+    # main answer: the whole list, a price a store lacks estimated from the other stores (marked "~"); the plan on only
+    # the items every store has is the exact side note
+    p = ps if ps and ps.get("pick") else pe
     plink = lambda c, iid, text: link((cost.get(c, {}).get(iid) or {}).get("url"), text)
     pk = (p or {}).get("pick")
-    full = p is pf and p is not None
     nowhere = [it for it in items if it["id"] not in d["found_any"]]
     rtl = LANG.split("-")[0] in RTL
     out = [f"<!doctype html><html lang='{esc(LANG)}' dir='{'rtl' if rtl else 'ltr'}'><head><meta charset='utf-8'>"
@@ -829,32 +880,27 @@ def render(d):
     out.append("<section id='summary'>")
     cov_note = ""
     lo_items = d["left_out"]
-    if lo_items and not full:
-        fp = (pf or {}).get("pick")
+    n_est = max((x["est_n"] for x in r), default=0)
+    if lo_items and n_est:
+        ep = (pe or {}).get("pick")
         rows_lo = []
         for x in lo_items:
             have = ", ".join(f"{bdi(L(c))} {plink(c, x['item']['id'], fmt(e['total']))}" for c, e in x["have"])
             nope = ", ".join(f"{bdi(L(c))} ({esc(w)})" for c, w in x["why"].items())
-            rows_lo.append(f"<li><b>{bdi(x['item']['name'])}</b> — " + T("only at {stores}", stores=have)
+            rows_lo.append(f"<li><b>{bdi(x['item']['name'])}</b> — " + T("sold at {stores}", stores=have)
                            + ("<span class='u'> · " + T("not at {stores}", stores=nope) + "</span>" if nope else "")
                            + "</li>")
         cov_note = ("<div class='note info'>"
-                    + T("<b>Compared on the {n} items every store has.</b> Left out (not in every store, so they would "
-                        "make the comparison unfair) — buy them where they are:", n=len(common))
+                    + T("<b>Compared on your whole list ({n} items).</b> Where a store lacks an item its price is "
+                        "<b>estimated</b> from the other stores' prices (marked ~). {k} items are not in every store:",
+                        n=len(d['found_any']), k=len(lo_items))
                     + f"<ul style='margin:6px 0 0'>{''.join(rows_lo)}</ul>"
                     + ("<div class='u' style='margin-top:6px'>"
-                       + T("Buying them in the same order too: cheapest is {stores} {total} for all {n} items.",
-                           stores=' + '.join(bdi(L(o['chain'])) for o in fp['orders']), total=fmt(fp['total']),
-                           n=len(d['found_any'])) + "</div>" if fp else "") + "</div>")
-    elif full:
-        sp = (ps or {}).get("pick")
-        cov_note = ("<div class='note info'>" + T("Plan for <b>your whole list</b> ({n} items", n=len(d['found_any']))
-                    + ("; " + T("{n} found in no store:", n=len(nowhere)) + " "
-                       + ", ".join(bdi(it["name"]) for it in nowhere) if nowhere else "") + "). "
-                    + (T("Only {n} items are in every store; on those alone the cheapest is {stores} {total}.",
-                         n=len(common), stores=' + '.join(bdi(L(o['chain'])) for o in sp['orders']),
-                         total=fmt(sp['total'])) + " " if sp else "")
-                    + "<a href='#products' data-goto='miss'>" + T("See what is missing where") + "</a>.</div>")
+                       + T("Exact, without estimates, on the {n} items every store has: cheapest is {stores} {total}.",
+                           n=len(common), stores=' + '.join(bdi(L(o['chain'])) for o in ep['orders']),
+                           total=fmt(ep['total'])) + "</div>" if ep else "")
+                    + ("<div class='u' style='margin-top:6px'>" + T("{n} found in no store:", n=len(nowhere)) + " "
+                       + ", ".join(bdi(it["name"]) for it in nowhere) + "</div>" if nowhere else "") + "</div>")
     elif r and len(common) < n_items:
         cov_note = ("<div class='note warn'>"
                     + T("Totals compare the <b>{n} items every store has</b> ({pct}% of your list). {missing} items are "
@@ -949,9 +995,11 @@ def render(d):
     # store cards
     if r or len(d["results"]) > len(d["good"]):
         out.append(f"<section id='stores'><h2>{T('Stores')}</h2><div class='sub'>"
-                   + ((T("Ranked by the {n} items every store has, delivery included.", n=len(common)) if d["fees_known"]
-                       else T("Ranked by the {n} items every store has; some delivery fees unknown, so products only.",
-                              n=len(common))) if r else "") + "</div><div class='cards'>")
+                   + ((T("Ranked on your whole list ({n} items); a price a store lacks is estimated from the other stores. "
+                         "Delivery included.", n=len(d["found_any"])) if d["fees_known"]
+                       else T("Ranked on your whole list ({n} items); a price a store lacks is estimated from the other "
+                              "stores. Some delivery fees unknown, so products only.", n=len(d["found_any"])))
+                      if r else "") + "</div><div class='cards'>")
         low = r[0]["rank_total"] if r else None
         for i, x in enumerate(r, 1):
             c = x["chain"]
@@ -974,7 +1022,11 @@ def render(d):
                        f"style='background:var(--good)'></span>{T('{n} found', n=ex)}"
                        + (f" · <span class='dot' style='background:var(--sim)'></span>{T('{n} similar', n=sim)}" if sim else "")
                        + (f" · <span class='dot' style='background:var(--line)'></span>{T('{n} missing', n=miss)}" if miss else "")
-                       + "</div><div class='l'>" + T("Whole cart on the site: <b>{total}</b>", total=fmt(x['cart_total_site']))
+                       + "</div>"
+                       + ("<div class='l'>" + T("~{est} estimated for {n} missing items · exact on the {m} shared items: "
+                                                "<b>{exact}</b>", est=fmt(x['est_total']), n=x['est_n'], m=len(common),
+                                                exact=fmt(x['common_total'])) + "</div>" if x["est_n"] else "")
+                       + "<div class='l'>" + T("Whole cart on the site: <b>{total}</b>", total=fmt(x['cart_total_site']))
                        + f"</div><div class='l'>{esc(fee)}" + (" · " + T("min. order {amount}", amount=fmt(money(fr.get('min_order'))))
                                                                if money(fr.get("min_order")) else "") + "</div>"
                        + (f"<div class='l'>{esc(d['deliv'][c]['text'])}</div>" if c in d["deliv"] else "")
@@ -1326,10 +1378,12 @@ def main():
         "coverage_pct": str(d["coverage"].quantize(Decimal("1"))),
         "fees_known": d["fees_known"],
         "ranking": [{"chain": x["chain"], "with_fee": str(x["with_fee"]) if x["fee"] is not None else None, "common_total": str(x["common_total"]),
+                     "full_total": str(x["full_total"]), "estimated_items": x["est_n"],
+                     "estimated_amount": str(x["est_total"]),
                      "fee": None if x["fee"] is None else str(x["fee"]), "found": x["covered"],
                      "similar": x["similar"]} for x in d["ranking"]],
         "plan": plan_summary(d["plan"]),
-        "plan_full_list": plan_summary(d["plan_full"]),
+        "plan_exact_shared_items": plan_summary(d["plan_exact"]),
         "found_nowhere": [it["id"] for it in d["items"] if it["id"] not in d["found_any"]],
         "removed": {r["chain"]: len(r["removed_lines"]) for r in d["results"] if r.get("removed_lines")},
         "top_gaps": [{"item": g["item"]["name"], "cheap": g["cheap"][0], "save": str(g["diff"])} for g in d["gaps"]],

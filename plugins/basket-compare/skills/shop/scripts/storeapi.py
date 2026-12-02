@@ -10,6 +10,9 @@ The plugin ships no adapter: each user's adapters are learned on their own machi
     storeapi.py preflight <chain>...           every chain in parallel: login state + cart summary (JSON)
     storeapi.py search <chain> QUERIES.json    [{key, q, barcode}] -> {key: [products]}  (--limit N, --out FILE)
     storeapi.py cart <chain>                   the cart as JSON (--out FILE)
+    storeapi.py slots <chain> [--days N]       the delivery windows of the next N days (default 14), read-only:
+                                               {"slots": [{date, from, to, free, fee}], "open", "horizon"}, or
+                                               {"supported": false} when the adapter has no `slots` method yet
     storeapi.py apply <chain> OPS.json         [{op, id, ref, qty, unit, step}] -> {done, errors}
     storeapi.py selftest <chain> --query TEXT  read-only check of a new adapter: whoami, search, cart
                                                (--adapter NAME on any command: use that adapter file)
@@ -224,8 +227,40 @@ def search(key, queries, limit=8):
     return out
 
 
+def adapter_has(name, method):
+    """Does the adapter file define this method (a cheap text check, no browser)?"""
+    path = adapter_path(name) if name else None
+    try:
+        with open(path, encoding="utf-8") as f:
+            return bool(re.search(r"\b(?:async\s+)?%s\s*\(" % re.escape(method), f.read()))
+    except (OSError, TypeError):
+        return False
+
+
+def slots(key, days=14):
+    """Delivery windows from the adapter's read-only `slots` method. {"supported": False} when it has none."""
+    name = adapter_for(key)
+    if not name:
+        raise AdapterError(f"no adapter for {key}: run `storeapi.py detect {key}`")
+    if not adapter_has(name, "slots"):
+        return {"supported": False}
+    today = datetime.date.today()
+    opts = dict(area_opts(), **{"from": today.isoformat(), "days": int(days)})
+    try:
+        out = call(key, "slots", opts)
+    except AdapterError as e:
+        if "not a function" in str(e):
+            return {"supported": False}
+        raise
+    out = out if isinstance(out, dict) else {"slots": out or []}
+    out["supported"] = True
+    out["slots"] = [s for s in out.get("slots") or [] if isinstance(s, dict) and s.get("date")]
+    return out
+
+
 def preflight_one(key):
     res = {"chain": key, "adapter": adapter_for(key)}
+    res["slots_reader"] = adapter_has(res["adapter"], "slots")
     if not res["adapter"]:
         res["state"] = "no_adapter"
         return res
@@ -278,6 +313,7 @@ def main(argv=None):
     ap.add_argument("args", nargs="*")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--limit", type=int, default=8)
+    ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--out")
     ap.add_argument("--query")
     ap.add_argument("--adapter", help="use this adapter (DATA/adapters/<name>.js) instead of the mapped one")
@@ -315,6 +351,8 @@ def main(argv=None):
             emit(preflight(keys))
         elif a.cmd in ("whoami", "cart"):
             emit(call(a.args[0], a.cmd))
+        elif a.cmd == "slots":
+            emit(slots(a.args[0], a.days))
         elif a.cmd == "search":
             with open(a.args[1], encoding="utf-8") as f:
                 emit(search(a.args[0], json.load(f), a.limit))

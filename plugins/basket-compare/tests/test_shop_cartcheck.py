@@ -31,8 +31,8 @@ def test_kg_of():
 
 def test_pack_count_closest_to_asked_weight():
     potatoes = item("i1", "תפוח אדמה", "3", "kg")
-    r = res("shopa", [line("i1", "תפוח אדמה ארוז", "2", "unit", "44.84", "22.42", pack_kg="3.8")])
-    iss = cartcheck.review([potatoes], [r])["shopa"]
+    r = res("rami", [line("i1", "תפוח אדמה ארוז", "2", "unit", "44.84", "22.42", pack_kg="3.8")])
+    iss = cartcheck.review([potatoes], [r])["rami"]
     fix = [x for x in iss if x["kind"] == "qty_vs_weight"]
     assert fix and fix[0]["severity"] == "fix" and fix[0]["action"] == {"do": "set_qty", "qty": "1"}
     # compared per kg for the asked weight: 44.84 / 7.6 kg x 3 kg
@@ -80,9 +80,35 @@ def test_fair_comparison_leaves_out_rare_item():
     d = report.build(run_with([cheap, dear], items))
     assert d["common"] == ["i1", "i2"]
     assert [x["item"]["id"] for x in d["left_out"]] == ["i3"]
-    assert d["plan"]["pick"]["orders"][0]["chain"] == "cheap"  # main answer: same products in every store
+    assert d["plan"]["pick"]["orders"][0]["chain"] == "cheap"
     html = report.render(d)
-    assert "Left out" in html and "https://shop.example/i3" in html
+    # the whole list is compared: cheap lacks i3, its price is estimated from the other store, and shown as such
+    assert "estimated" in html and "https://shop.example/i3" in html
+    assert d["ranking"][0]["chain"] == "cheap" and d["ranking"][0]["est_n"] == 1
+    assert d["ranking"][0]["full_total"] > d["ranking"][0]["common_total"]
+    assert d["plan_exact"]["pick"]["orders"][0]["chain"] == "cheap"      # the exact side note on the shared items
+
+
+def test_estimate_scales_by_store_price_level():
+    # "cheap" is half the price of "dear" on shared items; "cheap" lacks i4, which "dear" sells for 40: ~20, not 40
+    cost = {"cheap": {f"i{k}": {"total": Decimal(10)} for k in (1, 2, 3)},
+            "dear": {f"i{k}": {"total": Decimal(20)} for k in (1, 2, 3, 4)}}
+    cost["dear"]["i4"] = {"total": Decimal(40)}
+    est = report.estimate_missing(["cheap", "dear"], cost, ["i1", "i2", "i3", "i4", "i5"])
+    assert est["cheap"] == {"i4": Decimal("20.00")} and est["dear"] == {}     # i5: no store has it, no estimate
+
+
+def test_split_never_buys_an_estimated_item_at_the_store_that_lacks_it():
+    items = [item("i1", "a", "1"), item("i2", "b", "1"), item("i3", "c", "1"), item("i4", "d", "1")]
+    a = res("a", [line("i1", "a", "1", "unit", "10", "10"), line("i2", "b", "1", "unit", "10", "10"),
+                  line("i3", "c", "1", "unit", "10", "10")], total="30")
+    b = res("b", [line("i1", "a", "1", "unit", "30", "30"), line("i2", "b", "1", "unit", "30", "30"),
+                  line("i4", "d", "1", "unit", "30", "30")], total="90")
+    d = report.build(run_with([a, b], items))
+    for o in d["plan"]["options"]:
+        for x in o["orders"]:
+            if len(o["orders"]) == 2:
+                assert not x["est_ids"]
 
 
 def test_free_delivery_cart_keeps_free_single_order():

@@ -117,7 +117,7 @@ def test_second_run_cannot_take_a_held_cart(tmp_path, monkeypatch):
 
 
 
-# ---------- edge cases from real store data ----------
+# ---------- found by the first-run test ----------
 
 def test_percent_in_a_product_name_is_not_the_deal_quantity():
     d = fs.promo_deal("קנו 4 יח' רסק עגבניות 240 גר 22% ב-₪14.90", 4.5)

@@ -14,7 +14,7 @@ profile.json:
             "city_local": "Madrid"},    # the city as the local shop sites write it (another script: "Αθήνα")
    "language": "es",                     # replies, reports and site searches
    "currency": "EUR", "currency_symbol": "€",
-   "clubs": ["lidl"],               # chain keys where the user has the loyalty card / club
+   "clubs": ["carrefour"],               # chain keys where the user has the loyalty card / club
    "no_delivery_days": ["sunday"],       # optional, learned in setup
    "researched": "2026-11-23"}
 

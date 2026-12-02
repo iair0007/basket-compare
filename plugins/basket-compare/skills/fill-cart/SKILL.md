@@ -37,6 +37,15 @@ Other agents fill the other chains at the same time, each in its own browser. Ne
   Return only `{"chain", "status": "ok | failed | needs_login | blocked", "adapter": "<name> | null",
   "message": "one line"}`. Budget: about 40 browser / shell calls. When it does not work by then, delete your adapter
   file and return `failed` with what blocked you (the master then sends a normal `fill` agent).
+- `learn_slots`: the chain already has an adapter but no `slots` method, so its delivery windows cannot be read by
+  script. Open the chain's browser (logged in), find where the site shows delivery times without starting checkout
+  (the delivery-time picker, the slot strip in the cart), record it with `basket-shop store probe <chain> start` /
+  `dump` / `stop` while you only OPEN the picker (never choose, reserve or confirm a window, never change the
+  address), then add an `async slots(page, opts)` method to `DATA/adapters/<adapter>.js` as described in
+  `PLUGIN/adapters/README.md` ("slots"), calling the same JSON endpoint with same-origin `fetch`. Test with
+  `basket-shop store slots <chain>` (it must list windows with dates and hours; compare a few with what the page
+  shows). About 10 browser / shell calls; give up after 3 failed tries and leave the file as it was. Return only
+  `{"chain", "status": "ok | failed", "message": "one line"}`.
 - `read_cart`: steps 1-3 only, then read every cart line in full. The barcode is what lets the other chains find the
   very same product: when the cart does not show it, open each line's product page / modal and look for the barcode
   (EAN / UPC / GTIN, 8-14 digits; also in the image URL or the page's product data); note in the chain's learned
@@ -222,6 +231,9 @@ Goal: `DATA/adapters/<chain>.js`, one JavaScript expression in the format of `PL
    never guess it. Write no city, postal code, branch / account id or token into the file as a literal: read them at
    run time (the cart, the delivery slot, the page, `opts.cities` / `opts.postal`), so the file keeps working when the
    user moves or the site rotates its keys.
+4b. Delivery windows: add the optional `slots` method (`PLUGIN/adapters/README.md`, "slots") in the same pass when the
+   probe showed the site's delivery-time call (open the picker, read only); skip it when it takes more than a few calls
+   (`learn_slots` mode does it later).
 5. Test with `--adapter <chain>` on every command (it uses your file before it is mapped):
    `basket-shop store selftest <chain> --adapter <chain> --query "<a product of the list>"` (read only; shows up to 5
    results); fix what `problems` lists. Then one reversible write test with files:
@@ -232,7 +244,8 @@ Goal: `DATA/adapters/<chain>.js`, one JavaScript expression in the format of `PL
    `"op": "remove"`; `cart` again: every other line is as in before.json. Never more than that one product, never a
    line the user had. Last, `basket-shop store detect <chain>` must answer your adapter's name (it saves the mapping).
 6. Three failed tries at a step, or about 10 minutes in all: delete the file and give up (say why in `message`). Never touch checkout, payment,
-   delivery slots, addresses or account settings; never send data anywhere but the store's own origin / API.
+   addresses or account settings, and never choose or reserve a delivery slot (reading the list of windows is
+   allowed, step 4b); never send data anywhere but the store's own origin / API.
 
 Every line and check also carries `image_url` when the site shows a product picture (copy the `src` of the product
 image, absolute https URL; null when there is none). The report shows it so the user recognises the product.

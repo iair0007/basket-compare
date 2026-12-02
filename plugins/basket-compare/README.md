@@ -10,8 +10,8 @@ what to fix.
 Skills: `setup`, `add-chain`, `shop-login`, `shop` (user-facing); `fill-cart`, `review-cart`, `check-links` (used by `shop`
 for stores without an adapter).
 
-Store adapters: each user's are learned on their own computer for their own stores
+Store adapters: none ship with the plugin. Each user's are learned on their own computer for their own stores
 (`~/.basket-compare/adapters/`); [`adapters/README.md`](adapters/README.md) holds the format and a generic skeleton.
 
-Privacy: nothing personal is in this folder. The profile (country, city, optional postal code; never a street
+Privacy: nothing of the user is in this folder. The profile (country, city, optional postal code; never a street
 address), the logins and the history live in `~/.basket-compare` on the user's own computer.
