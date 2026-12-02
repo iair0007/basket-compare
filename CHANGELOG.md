@@ -2,6 +2,14 @@
 
 All notable changes to basket-compare. Versions follow `plugin.json`; each release is one commit and one tag.
 
+## 2.6.1 - 2026-12-02
+
+### Fixed
+- CI: the Python 3.9 job runs on `ubuntu-22.04` (`ubuntu-latest` no longer has Python 3.9 builds).
+- Dependabot groups the GitHub Actions updates into one pull request.
+- Release workflow: can also be started by hand for an existing tag, and the release script pushes the tag on its own
+  so the tag event starts it.
+
 ## 2.6.0 - 2026-12-02
 
 ### Changed

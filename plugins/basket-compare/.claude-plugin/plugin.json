@@ -1,7 +1,7 @@
 {
   "name": "basket-compare",
   "description": "Researches the online supermarkets that deliver to your area (any country), fills a cart at each one in parallel from a shopping list, a photo, a receipt or an existing cart, and compares the real cart totals product by product. Store adapters fill carts through each site's own API in seconds and remember your choices. Never checks out or pays.",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "author": {"name": "iair0007"},
   "license": "MIT",
   "keywords": ["groceries", "supermarket", "price comparison", "shopping", "playwright"]

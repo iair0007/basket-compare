@@ -4,20 +4,30 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish a release for (for example v2.6.0)"
+        required: true
 
 permissions:
   contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Check the tag matches the plugin version
         run: |
           python3 - <<'PY'
           import json, os
-          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          tag = os.environ["TAG"].lstrip("v")
           version = json.load(open("plugins/basket-compare/.claude-plugin/plugin.json"))["version"]
           assert tag == version, f"tag {tag} != plugin version {version}"
           PY
@@ -25,7 +35,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re
-          version = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          version = os.environ["TAG"].lstrip("v")
           text = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf"^## \[?{re.escape(version)}\]?.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
           open("release-notes.md", "w", encoding="utf-8").write((m.group(1).strip() if m else f"basket-compare {version}") + "\n")
@@ -33,4 +43,4 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "basket-compare ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
+        run: gh release create "$TAG" --title "basket-compare ${TAG#v}" --notes-file release-notes.md
