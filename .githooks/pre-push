@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stops a push that holds personal data or fails the checks. Enable once: git config core.hooksPath .githooks
+"""Stops a push that holds personal data or a store adapter, or fails the checks. Enable once: git config core.hooksPath .githooks
 
 Your own words to block (city, street, phone, name), one per line, lines starting with # ignored:
 ~/.basket-compare/private-words.txt (or $BASKET_COMPARE_HOME/private-words.txt). Keep that file out of the repo.
@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 
+ADAPTER = re.compile(r"plugins/basket-compare/adapters/.*\.js$", re.I)
 LOCAL_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+/|[A-Za-z]:\\Users\\")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 ALLOWED_EMAIL = re.compile(r"noreply|@example\.(?:com|org|net)$|\.(?:png|jpe?g|svg)$|^git@", re.I)
@@ -59,6 +60,10 @@ def scan(commit, words):
     for name in git("show", "--format=", "--name-only", "-z", "--diff-merges=first-parent", commit).split("\0"):
         for what in problems_in(name.strip(), words):
             yield f"{short} file name {name.strip()}: {what}"
+    for name in git("show", "--format=", "--name-only", "-z", "--diff-filter=d", "--diff-merges=first-parent",
+                    commit).split("\0"):
+        if ADAPTER.match(name.strip()):
+            yield f"{short} {name.strip()}: store adapter (yours belong in ~/.basket-compare/adapters/)"
     path = "?"
     in_hunk = False
     diff = git("-c", "core.quotepath=off", "show", "--format=", "--unified=0", "--no-color", "--no-ext-diff",

@@ -39,7 +39,7 @@ Turn on the pre-push check once per clone:
 git config core.hooksPath .githooks
 ```
 
-It stops a push whose new commits hold a local path, an email address or one of your private words, or whose tests,
+It stops a push whose new commits hold a local path, an email address, one of your private words or a store adapter, or whose tests,
 lint or manifest checks fail. Put your private words (city, street, phone), one per line, in
 `~/.basket-compare/private-words.txt`. It does not scan images, and it runs the tests on your Python version only.
 
