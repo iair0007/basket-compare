@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Stops a push that holds personal data or a store adapter, or fails the checks. Enable once: git config core.hooksPath .githooks
+
+Your own words to block (city, street, phone, name), one per line, lines starting with # ignored:
+~/.basket-compare/private-words.txt (or $BASKET_COMPARE_HOME/private-words.txt). Keep that file out of the repo.
+Images and other binary files are not scanned: look at screenshots yourself.
+"""
+import ast
+import glob
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ADAPTER = re.compile(r"plugins/basket-compare/adapters/.*\.js$", re.I)
+LOCAL_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+/|[A-Za-z]:\\Users\\")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ALLOWED_EMAIL = re.compile(r"noreply|@example\.(?:com|org|net)$|\.(?:png|jpe?g|svg)$|^git@", re.I)
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True).stdout.decode("utf-8", "replace")
+
+
+def private_words():
+    home = os.environ.get("BASKET_COMPARE_HOME") or os.path.expanduser("~/.basket-compare")
+    path = os.path.join(home, "private-words.txt")
+    if not os.path.exists(path):
+        print(f"pre-push: note: no {path}, so your own words are not checked")
+        return []
+    with open(path, encoding="utf-8-sig") as f:
+        return [w.strip().casefold() for w in f if w.strip() and not w.startswith("#")]
+
+
+def problems_in(text, words):
+    if LOCAL_PATH.search(text):
+        yield "local path"
+    if any(not ALLOWED_EMAIL.search(e) for e in EMAIL.findall(text)):
+        yield "email address"
+    for w in words:
+        if w in text.casefold():
+            yield f"private word '{w}'"
+
+
+def scan(commit, words):
+    """Problems in one commit: author, committer, message, file names and added lines."""
+    short = commit[:8]
+    who_and_message = git("show", "-s", "--format=%an <%ae>%n%cn <%ce>%n%B", commit)
+    # your name is on your own commits anyway: private words are checked in the message, not in the author lines
+    author, committer, message = who_and_message.split("\n", 2)
+    for what in sorted(set(problems_in(author + " " + committer, []))):
+        yield f"{short} author or committer: {what}"
+    for what in problems_in(message, words):
+        yield f"{short} commit message: {what}"
+    for name in git("show", "--format=", "--name-only", "-z", "--diff-merges=first-parent", commit).split("\0"):
+        for what in problems_in(name.strip(), words):
+            yield f"{short} file name {name.strip()}: {what}"
+    for name in git("show", "--format=", "--name-only", "-z", "--diff-filter=d", "--diff-merges=first-parent",
+                    commit).split("\0"):
+        if ADAPTER.match(name.strip()):
+            yield f"{short} {name.strip()}: store adapter (yours belong in ~/.basket-compare/adapters/)"
+    path = "?"
+    in_hunk = False
+    diff = git("-c", "core.quotepath=off", "show", "--format=", "--unified=0", "--no-color", "--no-ext-diff",
+               "--diff-merges=first-parent", commit)
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, in_hunk = line.split(" b/", 1)[-1], False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            for what in problems_in(line[1:], words):
+                yield f"{short} {path}: {what}: {line[1:].strip()[:100]}"
+
+
+def checks(commit):
+    """The CI checks that can run here, on the pushed commit (not on the files in your working folder)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    with tempfile.TemporaryDirectory() as tree:
+        data = subprocess.run(["git", "archive", commit], check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            tar.extractall(tree)
+        failed = []
+
+        def run(name, cmd):
+            if subprocess.run(cmd, cwd=tree, env=env).returncode:
+                failed.append(name)
+
+        run("tests", [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "plugins/basket-compare/tests"])
+        if shutil.which("ruff"):
+            run("ruff", ["ruff", "check", "--no-cache", "--select", "E9,F63,F7,F82,F401,F811,F841", "plugins"])
+        else:
+            print("pre-push: note: ruff is not installed, lint skipped (python3 -m pip install ruff)")
+        if shutil.which("node"):
+            run("JavaScript syntax", ["node", "--check", "plugins/basket-compare/skills/shop/scripts/probe.js"])
+        else:
+            print("pre-push: note: node is not installed, JavaScript check skipped")
+
+        def read(path):
+            with open(os.path.join(tree, path), encoding="utf-8") as f:
+                return f.read()
+
+        try:
+            for f in glob.glob("plugins/**/*.py", root_dir=tree, recursive=True) if sys.version_info >= (3, 10) else []:
+                ast.parse(read(f), filename=f, feature_version=(3, 9))
+            plugin = json.loads(read("plugins/basket-compare/.claude-plugin/plugin.json"))
+            listed = json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]
+            assert (listed["name"], listed["version"]) == (plugin["name"], plugin["version"]), "manifests disagree"
+            for f in glob.glob(os.path.join(tree, "plugins/basket-compare/skills/*/SKILL.md")):
+                head = read(f).split("---")[1]
+                assert re.search(r"^name:\s*\S+", head, re.M) and re.search(r"^description:\s*\S+", head, re.M), f
+        except Exception as e:
+            failed.append(f"syntax or manifests ({e})")
+        return failed
+
+
+def main():
+    remote = sys.argv[1] if len(sys.argv) > 1 else "origin"
+    words = private_words()
+    found, failed = [], []
+    for line in sys.stdin.read().splitlines():
+        _, sha, _, _ = line.split()
+        if not sha.strip("0"):  # deleting a branch or tag
+            continue
+        if git("cat-file", "-t", sha).strip() == "tag":
+            found += [f"tag {sha[:8]}: {w}" for w in problems_in(git("cat-file", "tag", sha), words)
+                      if not w.startswith("private word")]
+        commit = git("rev-parse", sha + "^{commit}").strip()
+        # a URL given instead of a remote name matches no remote-tracking branch: then the whole history is scanned
+        for c in git("rev-list", commit, "--not", f"--remotes={remote}").split():
+            found += scan(c, words)
+        failed += checks(commit)
+    if found or failed:
+        print("\npre-push: push stopped.")
+        for f in found:
+            print("  " + f)
+        for f in failed:
+            print("  failed: " + f)
+        if found:
+            print("Fix the commits themselves (git commit --amend or an interactive rebase): a later commit that removes\n"
+                  "the text still publishes it. For your email: git config --global user.email <your GitHub noreply address>")
+        print("To push anyway: git push --no-verify")
+        return 1
+    print("pre-push: checks passed")
+    return 0
+
+
+sys.exit(main())

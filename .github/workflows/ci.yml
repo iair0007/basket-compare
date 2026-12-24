@@ -91,3 +91,8 @@ jobs:
           if git grep -nIE '/Users/[A-Za-z0-9_.-]+/|/home/[a-z][a-z0-9_-]+/' -- . ':!.github' ':!tools'; then
             echo "::error::a local path is committed"; exit 1
           fi
+      - name: The repository holds no store adapters
+        run: |
+          if [ -n "$(git ls-files 'plugins/basket-compare/adapters/*.js')" ]; then
+            echo "::error::a store adapter is committed; adapters stay in ~/.basket-compare/adapters/"; exit 1
+          fi

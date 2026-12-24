@@ -7,3 +7,5 @@ venv/
 .playwright-mcp/
 .claude/settings.local.json
 .playwright-cli/
+# each user's store adapters live in ~/.basket-compare/adapters/, never in the repository
+plugins/basket-compare/adapters/*.js

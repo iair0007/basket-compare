@@ -31,6 +31,18 @@ without a browser.
 - Skill files (`SKILL.md`) are instructions to a model: keep them short and concrete, and say what to do when a step
   fails.
 
+## Before you push
+
+Turn on the pre-push check once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+It stops a push whose new commits hold a local path, an email address, one of your private words or a store adapter, or whose tests,
+lint or manifest checks fail. Put your private words (city, street, phone), one per line, in
+`~/.basket-compare/private-words.txt`. It does not scan images, and it runs the tests on your Python version only.
+
 ## Releases (maintainers)
 
 Work happens on a development branch; a release copies the tracked files into this repository as one commit and tags
