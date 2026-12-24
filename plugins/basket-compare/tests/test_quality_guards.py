@@ -47,21 +47,21 @@ def test_review_blocks_a_broken_price():
 
 # ---------- dietary ----------
 
-ROLLS = {"id": "i28", "name": "לחמניות 420 גרם", "barcode": "7290013121127", "qty": "1", "unit": "unit"}
+ROLLS = {"id": "i28", "name": "עוגיות 300 גרם", "barcode": "7290000000031", "qty": "1", "unit": "unit"}
 
 
 def test_claim_learned_from_the_same_barcode_at_one_store_guards_every_store():
     it = dict(ROLLS)
-    cands = {"shopb": {"i28": [prod(name="לחמניות מיני ללא גלוטן", barcode="7290013121127")]}}
+    cands = {"shopb": {"i28": [prod(name="עוגיות מיני ללא גלוטן", barcode="7290000000031")]}}
     assert fs.enrich_items([it], cands) and it["dietary"] == ["gluten_free"]
-    assert not fs.diet_ok(it, prod(name="לחמניות עם שומשום 450 גר שמינייה"))
-    assert fs.diet_ok(it, prod(name="לחמניס קפוא ללא גלוטן"))
-    assert fs.diet_ok(it, prod(name="לחמיני'ס 420גרם", barcode="7290013121127"))   # the very product
-    assert fs.diet_ok(it, prod(name="Rolls"), {"diet_confirmed": "label on the product page"})
+    assert not fs.diet_ok(it, prod(name="עוגיות חמאה 350 גר"))
+    assert fs.diet_ok(it, prod(name="עוגיות שוקולד ללא גלוטן"))
+    assert fs.diet_ok(it, prod(name="עוגיות 300גרם", barcode="7290000000031"))   # the very product
+    assert fs.diet_ok(it, prod(name="Cookies"), {"diet_confirmed": "label on the product page"})
 
 
 def test_receipt_short_form_counts_as_gluten_free():
-    it = {"id": "i41", "name": 'אצבעות שניצל לל"ג 600 גרם', "qty": "1", "unit": "unit"}
+    it = {"id": "i41", "name": 'פסטה לל"ג 500 גרם', "qty": "1", "unit": "unit"}
     fs.enrich_items([it], {})
     assert it["dietary"] == ["gluten_free"]
 
@@ -69,21 +69,21 @@ def test_receipt_short_form_counts_as_gluten_free():
 def test_remembered_wheat_product_is_not_picked_for_a_gluten_free_item():
     it = dict(ROLLS, dietary=["gluten_free"])
     mem = {"items": {fs.item_key(it): {"chains": {"k": {"id": "wheat", "match": "substitution"}}}}}
-    assert fs.auto_pick(it, "k", {"i28": [prod(id="wheat", name="לחמניות עם שומשום")]}, mem) is None
+    assert fs.auto_pick(it, "k", {"i28": [prod(id="wheat", name="עוגיות חמאה")]}, mem) is None
 
 
 def test_asked_barcode_beats_a_remembered_other_product():
-    it = {"id": "i19", "name": "butter", "barcode": "7290116932033", "qty": "1", "unit": "unit"}
+    it = {"id": "i19", "name": "butter", "barcode": "7290000000048", "qty": "1", "unit": "unit"}
     mem = {"items": {fs.item_key(it): {"chains": {"r": {"id": "other", "match": "substitution"}}}}}
-    cands = {"i19": [prod(id="other"), prod(id="asked", barcode="7290116932033")]}
+    cands = {"i19": [prod(id="other"), prod(id="asked", barcode="7290000000048")]}
     assert fs.auto_pick(it, "r", cands, mem)["id"] == "asked"
 
 
 # ---------- multipacks ----------
 
 def test_multipack_buys_the_same_weight_in_single_cups():
-    it = {"id": "i37", "name": "יוגורט תות 12 יחידות", "barcode": "7290119383627", "qty": "1", "unit": "unit"}
-    fs.enrich_items([it], {"r": {"i37": [prod(barcode="7290119383627", net_kg=1.2)]}})
+    it = {"id": "i37", "name": "מעדן וניל 12 יחידות", "barcode": "7290000000055", "qty": "1", "unit": "unit"}
+    fs.enrich_items([it], {"r": {"i37": [prod(barcode="7290000000055", net_kg=1.2)]}})
     assert it["pack_total_kg"] == "1.2"
     q, unit, extra = fs.plan_line(it, prod(net_kg=0.15), {"qty": "12"})       # the rule wins over a guessed count
     assert (q, unit) == (Decimal(8), "unit") and "size_factor" not in extra
@@ -92,8 +92,8 @@ def test_multipack_buys_the_same_weight_in_single_cups():
 
 
 def test_lighter_pack_with_the_same_count_stays_one_pack():
-    it = {"id": "i42", "name": "פיתות 8 יח'", "qty": "1", "unit": "unit", "pack_total_kg": "0.92"}
-    assert fs.plan_line(it, prod(name="8 פיתות", net_kg=0.5), {})[0] == 1
+    it = {"id": "i42", "name": "טורטיות 8 יח'", "qty": "1", "unit": "unit", "pack_total_kg": "0.92"}
+    assert fs.plan_line(it, prod(name="8 טורטיות", net_kg=0.5), {})[0] == 1
 
 
 def test_half_size_multipack_is_bought_twice():
@@ -127,7 +127,7 @@ def test_percent_in_a_product_name_is_not_the_deal_quantity():
 def test_zero_line_is_out_of_stock_not_free():
     assert cartcheck.price_broken({"qty": "1", "unit_price": "19.90", "line_total": "0"})
     assert cartcheck.price_broken({"qty": "1", "unit_price": "19.90", "line_total": "0",
-                                   "promo_text": "קנו ממוצרי מחלבות גד ב-₪17.90"})
+                                   "promo_text": "קנו ממוצרי המותג ב-₪17.90"})
     assert not cartcheck.price_broken({"qty": "1", "unit_price": "9", "line_total": "0", "promo_text": "1+1"})
     items = {"i43": {"id": "i43", "name": "gouda", "qty": "1", "unit": "unit"}}
     plan = {"i43": (prod(id="g", price=19.9), {})}
@@ -173,7 +173,7 @@ def test_weighed_line_compares_at_the_promotion_price():
     # regular 29.90/kg, cart charges 22.90 for 1 kg (promotion per kg); asked 1.33 kg
     item = {"id": "i20", "qty": "1.33", "unit": "kg"}
     ln = {"item_id": "i20", "qty": "1", "unit": "kg", "unit_price": "29.90", "line_total": "22.90",
-          "promo_text": 'כרעיים עוף טרי מהדרין ב-22.90 ש"ח לק"ג'}
+          "promo_text": 'עוף טרי ב-22.90 ש"ח לק"ג'}
     total, info = cartcheck.comparable(item, [ln])
     assert total == Decimal("30.46") and info["weight"] == Decimal("1")
 
@@ -182,7 +182,7 @@ def test_weighed_line_compares_at_the_promotion_price():
 
 def test_whoami_and_cart_get_the_users_city(monkeypatch, tmp_path):
     seen = {}
-    monkeypatch.setattr(sa.userdata, "load_profile", lambda: {"area": {"city": "Rehovot", "city_local": "רחובות"}})
+    monkeypatch.setattr(sa.userdata, "load_profile", lambda: {"area": {"city": "Springfield", "city_local": "ספרינגפילד"}})
     monkeypatch.setattr(sa, "chain_info", lambda k: {"home": "https://x"})
     monkeypatch.setattr(sa, "ensure_open", lambda *a: None)
     monkeypatch.setattr(sa, "adapter_for", lambda k: "platform1")
@@ -191,16 +191,16 @@ def test_whoami_and_cart_get_the_users_city(monkeypatch, tmp_path):
     (tmp_path / "adapters" / "platform1.js").write_text("({name: 'platform1'})")
     monkeypatch.setattr(sa, "browser", lambda args, timeout: (seen.setdefault("code", open(args[-1]).read()), (0, "### Result\n\"{\\\"ok\\\": true, \\\"result\\\": null}\""))[1])
     sa.call("shopa", "whoami")
-    assert '[{"cities": ["Rehovot", "רחובות"]}]' in seen["code"]          # no postal code / country in this profile
+    assert '[{"cities": ["Springfield", "ספרינגפילד"]}]' in seen["code"]          # no postal code / country in this profile
 
 
 def test_preflight_moves_a_wrong_branch_by_itself(monkeypatch):
     calls = []
     answers = {"whoami": [{"state": "wrong_branch", "note": "x"}, {"state": "ok", "note": None}],
-               "set_branch": [{"changed": True, "from": "North", "to": "Center", "area": "Rishon LeZion"}],
+               "set_branch": [{"changed": True, "from": "North", "to": "Center", "area": "Riverside"}],
                "cart": [{"lines": [], "items_total": 1, "delivery_fee": 35.9}]}
     monkeypatch.setattr(sa, "adapter_for", lambda k: "platform1")
-    monkeypatch.setattr(sa, "area_cities", lambda: ["Rehovot"])
+    monkeypatch.setattr(sa, "area_cities", lambda: ["Springfield"])
     monkeypatch.setattr(sa, "call", lambda k, m, *a, **kw: (calls.append(m), answers[m].pop(0))[1])
     r = sa.preflight_one("shopa")
     assert calls == ["whoami", "set_branch", "whoami", "cart"]

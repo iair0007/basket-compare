@@ -150,14 +150,14 @@ def test_remember_and_auto_pick(tmp_path):
 
 
 def test_auto_pick_same_barcode_is_exact():
-    it = {"id": "i1", "name": "Bamba", "barcode": "7290000066318"}
-    a = fs.auto_pick(it, "s", {"i1": [prod(id="x"), prod(id="b", barcode="7290000066318")]}, {"items": {}})
+    it = {"id": "i1", "name": "Crackers", "barcode": "7290000000062"}
+    a = fs.auto_pick(it, "s", {"i1": [prod(id="x"), prod(id="b", barcode="7290000000062")]}, {"items": {}})
     assert a == {"id": "b", "match": "exact", "why": "same barcode"}
 
 
 def test_auto_pick_skips_out_of_stock():
-    it = {"id": "i1", "name": "Bamba", "barcode": "7290000066318"}
-    assert fs.auto_pick(it, "s", {"i1": [prod(id="b", barcode="7290000066318", in_stock=False)]}, {"items": {}}) is None
+    it = {"id": "i1", "name": "Crackers", "barcode": "7290000000062"}
+    assert fs.auto_pick(it, "s", {"i1": [prod(id="b", barcode="7290000000062", in_stock=False)]}, {"items": {}}) is None
 
 
 def test_resolve_picks_letters_missing_and_exact_only(tmp_path):
@@ -232,14 +232,14 @@ def test_adapters_come_from_the_users_data_folder(tmp_path, monkeypatch):
 def test_auto_pick_same_name_only_when_unique(tmp_path, monkeypatch):
     monkeypatch.setenv("BASKET_COMPARE_HOME", str(tmp_path))
     mem = {"items": {}}
-    it = {"id": "i1", "name": "חלב מהדרין 3%", "qty": "1", "unit": "unit"}
-    one = {"i1": [prod(id="a", name="חלב מהדרין 3%"), prod(id="b", name="חלב מהדרין 3% בקבוק")]}
+    it = {"id": "i1", "name": "חלב טרי 3%", "qty": "1", "unit": "unit"}
+    one = {"i1": [prod(id="a", name="חלב טרי 3%"), prod(id="b", name="חלב טרי 3% בקבוק")]}
     assert fs.auto_pick(it, "x", one, mem)["id"] == "a"
-    two = {"i1": [prod(id="a", name="חלב מהדרין 3%"), prod(id="b", name="חלב  מהדרין 3%")]}
+    two = {"i1": [prod(id="a", name="חלב טרי 3%"), prod(id="b", name="חלב  טרי 3%")]}
     assert fs.auto_pick(it, "x", two, mem) is None           # two products with that name: Claude decides
     sized = dict(it, size="1 l")
-    assert fs.auto_pick(sized, "x", {"i1": [prod(id="a", name="חלב מהדרין 3%", size="2 l")]}, mem) is None
-    assert fs.auto_pick(sized, "x", {"i1": [prod(id="a", name="חלב מהדרין 3%", size="1 l")]}, mem)["id"] == "a"
+    assert fs.auto_pick(sized, "x", {"i1": [prod(id="a", name="חלב טרי 3%", size="2 l")]}, mem) is None
+    assert fs.auto_pick(sized, "x", {"i1": [prod(id="a", name="חלב טרי 3%", size="1 l")]}, mem)["id"] == "a"
 
 
 def test_search_keeps_other_chains_picks(tmp_path, monkeypatch):
