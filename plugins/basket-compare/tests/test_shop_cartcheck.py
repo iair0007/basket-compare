@@ -31,8 +31,8 @@ def test_kg_of():
 
 def test_pack_count_closest_to_asked_weight():
     potatoes = item("i1", "תפוח אדמה", "3", "kg")
-    r = res("rami", [line("i1", "תפוח אדמה ארוז", "2", "unit", "44.84", "22.42", pack_kg="3.8")])
-    iss = cartcheck.review([potatoes], [r])["rami"]
+    r = res("shopa", [line("i1", "תפוח אדמה ארוז", "2", "unit", "44.84", "22.42", pack_kg="3.8")])
+    iss = cartcheck.review([potatoes], [r])["shopa"]
     fix = [x for x in iss if x["kind"] == "qty_vs_weight"]
     assert fix and fix[0]["severity"] == "fix" and fix[0]["action"] == {"do": "set_qty", "qty": "1"}
     # compared per kg for the asked weight: 44.84 / 7.6 kg x 3 kg
@@ -51,7 +51,7 @@ def test_outlier_and_unknown_pack_weight():
 
 def test_dietary_name_check():
     it = item("i1", "שניצל ללא גלוטן", "1", dietary=["gluten_free"])
-    ok = res("a", [line("i1", "שניצל ללא גלוטן מאמא עוף", "1", "unit", "49.90", "49.90")])
+    ok = res("a", [line("i1", "שניצל ללא גלוטן גדול", "1", "unit", "49.90", "49.90")])
     bad = res("b", [line("i1", "שניצל תירס", "1", "unit", "25.50", "25.50")])
     iss = cartcheck.review([it], [ok, bad])
     assert not [x for x in iss["a"] if x["kind"] == "dietary"]
@@ -135,7 +135,7 @@ def test_deals_for_you_cards_with_pictures():
     usual = [dict(id="h1", name="מוצרלה", times=6, last="2026-10-29", chains=["a"], score=2.5),
              dict(id="h2", name="פטריות", times=5, last="2026-10-29", chains=["a"], score=2.2)]
     ra = res("a", [line("i1", "a", "1", "unit", "10", "10")])
-    ra["checks"] = [dict(item_id="h1", product_name="מוצרלה גד", unit_price="12.90", regular_price="15.90",
+    ra["checks"] = [dict(item_id="h1", product_name="מוצרלה טרייה", unit_price="12.90", regular_price="15.90",
                          promo_text="ב-12.90", product_url="https://a.example/h1", image_url="https://img.example/h1.jpg")]
     rb = res("b", [line("i1", "a", "1", "unit", "11", "11")])
     rb["checks"] = [dict(item_id="h1", product_name="מוצרלה", unit_price="14.50", product_url="https://b.example/h1")]
