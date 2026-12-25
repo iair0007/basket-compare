@@ -15,6 +15,9 @@
                                                read every cart back and write RUN/results/<chain>.json
                                                (the same shape as the fill-cart agent's result)
                                                --dry-run: print the cart changes only
+    fastshop.py split RUN [--dry-run]          apply the split the report recommends (RUN/split.json) to the two carts:
+                                               add what a cart lacks, read it back, and only then remove from the
+                                               other cart the items that really arrived. --dry-run: print only
     fastshop.py slots RUN --chains a --delivery JSON   read the delivery windows again into the chains' results
     fastshop.py fix RUN                        apply the `set_qty` / `remove` fixes from `cartcheck.py review` at
                                                chains filled by adapters, then rewrite their results
@@ -1060,6 +1063,130 @@ def cmd_fill(run, chains, mode, delivery, dry=False):
     return out
 
 
+def cmd_split(run, dry=False):
+    """Make the two carts of RUN/split.json hold their own part of the split.
+
+    Order matters: first every cart gets what it lacks, then the carts are read back, and only an item confirmed in
+    the cart that should hold it is removed from the other one - a failed add never loses an item. Only products of
+    this run are touched; anything the user added since stays. A quantity already in a cart is left as it is.
+    """
+    split = load(os.path.join(run, "split.json"), None)
+    if not split or len(split.get("orders") or []) != 2:
+        return {"error": "no split to apply: RUN/split.json is missing (the report recommends one cart)"}
+    chains = [o["chain"] for o in split["orders"]]
+    assigned = {iid: o["chain"] for o in split["orders"] for iid in o["item_ids"]}
+    items = {it["id"]: it for it in run_items(run)}
+    lines, carts = {}, {}
+    for c in chains:
+        res = load(os.path.join(run, "results", f"{c}.json"), None)
+        if not res:
+            return {"error": f"no result file for {c}: nothing was changed"}
+        lines[c] = [ln for ln in res.get("lines") or [] if ln.get("item_id") in assigned]
+        if not storeapi.adapter_for(c):
+            return {"error": f"{c} has no store adapter, so its cart cannot be changed by script: nothing was changed"}
+    for c in chains:        # both carts must be readable before either is touched
+        try:
+            carts[c] = storeapi.call(c, "cart")
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"the {c} cart could not be read, nothing was changed: {str(e)[:300]}"}
+    try:
+        plan, _ = resolve(run, chains)
+    except Exception:  # noqa: BLE001 - only used for the site's own add references
+        plan = {c: {} for c in chains}
+    products = {c: {p["id"]: p for p, _ in plan.get(c, {}).values()} for c in chains}
+    by_pid = lambda cart: {ln["id"]: ln for ln in cart.get("lines") or []}
+    name = lambda iid: (items.get(iid) or {}).get("name") or iid
+
+    keep = {c: [ln for ln in lines[c] if assigned[ln["item_id"]] == c] for c in chains}
+    keep_ids = {c: {ln["product_code"] for ln in keep[c]} for c in chains}
+    drop = {c: [ln for ln in lines[c] if assigned[ln["item_id"]] != c and ln["product_code"] not in keep_ids[c]]
+            for c in chains}
+    adds, cannot = {}, {}
+    for c in chains:
+        have = by_pid(carts[c])
+        adds[c] = []
+        for ln in keep[c]:
+            pid = ln["product_code"]
+            if pid in have:
+                continue
+            prod = products[c].get(pid)
+            if prod is None:
+                cannot[ln["item_id"]] = "no longer in the cart it should stay in"
+                continue
+            adds[c].append({"op": "add", "id": pid, "ref": prod.get("ref"), "qty": float(money(ln.get("qty")) or 1),
+                            "unit": ln.get("unit"), "step": prod.get("step")})
+    if dry:
+        out = {}
+        for c in chains:
+            have = by_pid(carts[c])
+            adding = {o["id"] for o in adds[c]}
+            out[c] = {"add": [ln.get("product_name") for ln in keep[c] if ln["product_code"] in adding],
+                      "remove": [ln.get("product_name") for ln in drop[c] if ln["product_code"] in have]}
+        return {"dry_run": True, "saves": split.get("saves"), "total": split.get("total"), "chains": out,
+                "cannot_move": [name(i) for i in cannot]}
+
+    errors = {c: [] for c in chains}
+
+    def change(c, ops):
+        if ops:
+            try:
+                errors[c] += (storeapi.call(c, "apply", ops) or {}).get("errors") or []
+                carts[c] = storeapi.call(c, "cart")
+            except Exception as e:  # noqa: BLE001
+                errors[c].append({"id": None, "error": str(e)[:300]})
+
+    for c in chains:
+        change(c, adds[c])
+    # an item arrived when every product of it is in its cart, in at least the quantity the report compared
+    arrived = set()
+    for iid, c in assigned.items():
+        have = by_pid(carts[c])
+        want = [ln for ln in keep[c] if ln["item_id"] == iid]
+        ok = bool(want)
+        for ln in want:
+            cur = have.get(ln["product_code"])
+            if not cur or cur.get("out_of_stock"):
+                ok = False
+            elif cur.get("unit") == ln.get("unit") and \
+                    (money(cur.get("qty")) or Decimal(0)) < (money(ln.get("qty")) or Decimal(0)) - Decimal("0.05"):
+                ok = False
+        if ok:
+            arrived.add(iid)
+        elif iid not in cannot:
+            cannot[iid] = "could not be added at the other store"
+
+    removed = {}
+    for c in chains:
+        have = by_pid(carts[c])
+        held = {ln["product_code"] for ln in drop[c] if ln["item_id"] not in arrived}
+        going = {ln["product_code"]: ln for ln in drop[c] if ln["product_code"] in have and ln["product_code"] not in held}
+        change(c, [{"op": "remove", "id": pid, "ref": have[pid].get("ref"), "qty": 0, "unit": have[pid].get("unit")}
+                   for pid in going])
+        left = by_pid(carts[c])
+        removed[c] = [{"product_name": have[pid].get("name"), "product_code": pid, "qty": have[pid].get("qty"),
+                       "unit": have[pid].get("unit"), "line_total": str(have[pid].get("line_total")),
+                       "product_url": have[pid].get("url"), "reason": "moved to the other store (split)"}
+                      for pid in going if pid not in left]
+        errors[c] += [{"id": pid, "error": "still in the cart after removing"} for pid in going if pid in left]
+
+    # "put them back" reads RUN/removed.json: add to it, never replace what is there
+    saved = load(os.path.join(run, "removed.json"), {}) or {}
+    for c in chains:
+        old = {x.get("product_code") for x in saved.get(c) or []}
+        saved[c] = (saved.get(c) or []) + [x for x in removed[c] if x["product_code"] not in old]
+    save(os.path.join(run, "removed.json"), saved)
+
+    out = {"applied": True, "chains": {}, "not_moved": [{"item": name(i), "why": w} for i, w in cannot.items()]}
+    for c in chains:
+        added = {o["id"] for o in adds[c]} & set(by_pid(carts[c]))
+        out["chains"][c] = {"added": [ln.get("product_name") for ln in keep[c] if ln["product_code"] in added],
+                            "removed": [x["product_name"] for x in removed[c]], "lines": len(carts[c].get("lines") or []),
+                            "items_total": carts[c].get("items_total"), "cart_total_site": carts[c].get("cart_total_site"),
+                            "cart_url": carts[c].get("cart_url"), "errors": errors[c]}
+    save(os.path.join(run, "split_applied.json"), out)
+    return out
+
+
 def cmd_slots(run, chains, delivery):
     """Read the delivery windows again for chains already filled (e.g. right after their adapter learned `slots`) and
     put them into RUN/results/<chain>.json."""
@@ -1135,14 +1262,14 @@ def cmd_remember(run):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("cmd", choices=["search", "research", "fill", "fix", "remember", "lock", "release", "slots"])
+    ap.add_argument("cmd", choices=["search", "research", "fill", "fix", "remember", "lock", "release", "slots", "split"])
     ap.add_argument("--force", action="store_true", help="take over carts that another run holds")
     ap.add_argument("run")
     ap.add_argument("--chains", default="")
     ap.add_argument("--cart", choices=["clean", "keep"], default="clean")
     ap.add_argument("--delivery", default="{}")
     ap.add_argument("--limit", type=int, default=12)
-    ap.add_argument("--dry-run", action="store_true", help="fill: print the cart changes, change nothing")
+    ap.add_argument("--dry-run", action="store_true", help="fill, split: print the cart changes, change nothing")
     a = ap.parse_args(argv)
     run = os.path.abspath(a.run)
     chains = [c for c in a.chains.split(",") if c]
@@ -1152,10 +1279,12 @@ def main(argv=None):
         print(json.dumps({"released": runlock.release(run)}))
         return 0
     held = chains
+    if a.cmd == "split":
+        held = [o["chain"] for o in (load(os.path.join(run, "split.json"), {}) or {}).get("orders") or []]
     if a.cmd == "fix":
         held = [f[:-5] for f in os.listdir(os.path.join(run, "results"))
                 if f.endswith(".json") and f.count(".") == 1] if os.path.isdir(os.path.join(run, "results")) else []
-    if a.cmd not in ("remember", "slots") and not (a.cmd == "fill" and a.dry_run):
+    if a.cmd not in ("remember", "slots") and not (a.cmd in ("fill", "split") and a.dry_run):
         busy = runlock.acquire(run, held, force=a.force)
         if busy:
             print(json.dumps({"error": runlock.message(busy), "busy": busy}, ensure_ascii=False, indent=1))
@@ -1172,6 +1301,10 @@ def main(argv=None):
         out = cmd_slots(run, chains, json.loads(a.delivery or "{}"))
     elif a.cmd == "fix":
         out = cmd_fix(run)
+    elif a.cmd == "split":
+        out = cmd_split(run, a.dry_run)
+        if not a.dry_run:
+            runlock.release(run)
     else:
         out = cmd_remember(run)
     print(json.dumps(out, ensure_ascii=False, indent=1))

@@ -26,6 +26,7 @@ import os
 import re
 import sys
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cartcheck
@@ -651,7 +652,7 @@ def build(run):
                 coverage=coverage, ranking=ranking, fees_known=fees_known, winner=winner, plan=plan, plan_exact=plan_exact, est=est,
                 found_any=found_any, gaps=gaps[:5], deals=deals, offers=offers, left_out=left_out, issues=issues,
                 want=want, deliv=deliv, deliver_best=deliver_best, expiring=expiring,
-                source=run.get("source_chain"), flags=run.get("price_flags") or [], date=run.get("date"))
+                source=run.get("source_chain"), run_id=run.get("run_id"), flags=run.get("price_flags") or [], date=run.get("date"))
 
 
 CSS = """
@@ -736,6 +737,14 @@ gap:2px 8px;font-size:13.5px;padding:3px 6px;border-radius:8px}.deal li>div{flex
 .deal li.best{background:var(--goodbg)}.deal li.best .num a{color:var(--good);font-weight:700}
 img.th{width:36px;height:36px;object-fit:contain;vertical-align:middle;margin-inline-end:6px;background:#fff;border-radius:6px}
 details summary{cursor:pointer;color:var(--accent);font-size:13.5px;margin-top:8px}
+.flow{margin-top:12px;max-width:560px;padding:8px 18px}
+.fl{display:flex;justify-content:space-between;gap:16px;padding:7px 0;border-bottom:1px solid var(--line)}
+.fl:last-child{border-bottom:0}.fl.minus b{color:var(--good)}.fl.plus b{color:var(--bad)}.fl.sum{font-weight:700}
+.fl.good{font-size:19px;color:var(--good)}h3.mv{margin-top:20px}
+.apply{margin-top:16px;padding:16px 18px;border:2px solid var(--accent);border-radius:14px;background:var(--accentbg)}
+.apply .btns{margin-top:0}a.btn.big{font-size:16px;padding:11px 22px;background:var(--accent)}
+.copy{font:inherit;font-size:14px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);
+color:var(--ink);cursor:pointer}.apply code{display:inline-block;margin:10px 0 6px;font-size:13px;user-select:all}
 a{color:var(--accent)}.foot{margin-top:40px;color:var(--mute);font-size:13px;text-align:center}
 @media (max-width:640px){.verdict .what{font-size:20px}.card .big{font-size:22px}main{padding:16px 10px 50px}}
 @media print{nav.tabs,.tools,.btns,a.btn{display:none}body{background:#fff}tr.it{display:table-row!important}
@@ -743,6 +752,10 @@ a{color:var(--accent)}.foot{margin-top:40px;color:var(--mute);font-size:13px;tex
 """
 
 JS = """
+document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',()=>{
+ const done=()=>{b.textContent=b.dataset.done};
+ const pick=()=>{const c=b.closest('.apply').querySelector('code');getSelection().selectAllChildren(c)};
+ if(navigator.clipboard)navigator.clipboard.writeText(b.dataset.copy).then(done,pick);else pick()}));
 (()=>{const t=document.getElementById('prod');if(!t)return;const tb=t.tBodies[0];
 const rows=[...tb.querySelectorAll('tr.it')],cats=[...tb.querySelectorAll('tr.cat')];
 const st={f:'all',q:'',sort:'list',cat:''};const q=s=>document.querySelector(s);
@@ -776,6 +789,148 @@ CAT_ORDER = list(CATS)
 
 def bdi(s):
     return f"<bdi>{esc(s)}</bdi>"
+
+
+def split_info(d, p):
+    """Where a recommended split gets its saving from, compared with the best single cart.
+
+    saves = price_gain - fee_extra + coupon_gain (all exact). `rows` = the items bought at another store than the
+    single cart's, biggest saving first; `similar_gain` / `estimated_gain` = the part of price_gain that rests on
+    another brand or size, or on a price the single store does not have (estimated).
+    """
+    pk, single = (p or {}).get("pick"), (p or {}).get("single")
+    if not pk or len(pk["orders"]) != 2 or not single:
+        return None
+    base = single["orders"][0]
+    c0 = base["chain"]
+    unsure = {(c, x.get("item_id")) for c, lst in (d.get("issues") or {}).items() for x in lst
+              if x.get("kind") == "pack_weight_unknown"}
+
+    def entry(c, i):
+        return d["cost"].get(c, {}).get(i)
+
+    def price(c, i):
+        e = entry(c, i)
+        return e["total"] if e else d["est"].get(c, {}).get(i)
+
+    rows = []
+    for o in pk["orders"]:
+        c = o["chain"]
+        for i in o["ids"]:
+            was, now = price(c0, i), price(c, i)
+            if c == c0 or was is None or now is None:
+                continue
+            a, b = entry(c0, i), entry(c, i)
+            rows.append({"id": i, "to": c, "was": was, "now": now, "gain": was - now,
+                         "estimated": a is None,
+                         "similar": bool(a) and "substitution" in (a["match"], b["match"]),
+                         "note": str((b or {}).get("note") or "").removeprefix("similar:").strip(),
+                         "unsure": (c, i) in unsure or (c0, i) in unsure})
+    rows.sort(key=lambda x: -x["gain"])
+    fee = lambda o: (o["fee"] or Decimal(0)) if p.get("fees_known", True) else Decimal(0)
+    return {"base": c0, "rows": rows, "single_total": single["total"], "split_total": pk["total"],
+            "saves": single["total"] - pk["total"],
+            "price_gain": base["subtotal"] - sum((o["subtotal"] for o in pk["orders"]), Decimal(0)),
+            "fee_extra": sum((fee(o) for o in pk["orders"]), Decimal(0)) - fee(base),
+            "coupon_gain": sum((o["coupon"] for o in pk["orders"]), Decimal(0)) - base["coupon"],
+            "similar_gain": sum((x["gain"] for x in rows if x["similar"]), Decimal(0)),
+            "estimated_gain": sum((x["gain"] for x in rows if x["estimated"]), Decimal(0))}
+
+
+def apply_command(run_id):
+    return f"/basket-compare:shop apply split {run_id}"
+
+
+def apply_box(run_id):
+    """The button that hands the split to Claude: a claude-cli:// link (the prompt is typed in, the user presses
+    Enter) and the same command to copy. A page cannot change a cart itself."""
+    if not run_id:
+        return ""
+    cmd = apply_command(run_id)
+    return (f"<div class='apply'><div class='btns'><a class='btn big' href='claude-cli://open?q={quote(cmd, safe='')}'>"
+            f"{T('Apply this split')}</a>"
+            f"<button type='button' class='copy' data-copy='{esc(cmd)}' data-done='{esc(T('Copied'))}'>"
+            f"{T('Copy command')}</button></div>"
+            f"<code>{esc(cmd)}</code><div class='u'>"
+            + T("The button opens Claude Code in a terminal with this command typed in: press Enter. In the Claude app, "
+                "copy it and paste it into a chat. Claude shows the changes and asks before touching a cart, adds at "
+                "one store first and removes from the other only what arrived. Nothing is ordered or paid.")
+            + "</div></div>")
+
+
+def split_html(d, p, s, names, plink, btn):
+    """The "where does the saving come from" block of a recommended split."""
+    L = d["label"]
+    pk = p["pick"]
+    money_line = lambda label, value, cls="": (f"<div class='fl {cls}'><span>{label}</span>"
+                                               f"<b class='num'>{value}</b></div>")
+    signed = lambda v: ("−" if v >= 0 else "+") + fmt(abs(v))
+    out = ["<div class='box flow'>",
+           money_line(T("Everything at {store}", store=bdi(L(s["base"]))), fmt(s["single_total"])),
+           money_line(T("{n} items bought at the other store: price difference", n=len(s["rows"])),
+                      signed(s["price_gain"]), "minus"),
+           money_line(T("Extra delivery fees"), ("+" if s["fee_extra"] >= 0 else "−") + fmt(abs(s["fee_extra"])), "plus")]
+    if s["coupon_gain"]:
+        out.append(money_line(T("Coupons"), signed(s["coupon_gain"]), "minus"))
+    out += [money_line(T("Split total"), fmt(s["split_total"]), "sum"),
+            money_line(T("You save"), fmt(s["saves"]), "sum good"), "</div>"]
+
+    doubt = s["similar_gain"] + s["estimated_gain"]
+    if doubt > 0:
+        rest = s["saves"] - doubt
+        out.append("<div class='note " + ("warn" if rest < p["min_saving"] else "info") + "'>"
+                   + T("<b>{amount}</b> of the difference comes from similar products (another brand or size) or "
+                       "estimated prices.", amount=fmt(doubt)) + " "
+                   + (T("Counting identical products only, the split still saves <b>{amount}</b>.", amount=fmt(rest))
+                      if rest > 0 else
+                      T("Counting identical products only, the split costs <b>{amount}</b> more.", amount=fmt(-rest)))
+                   + "</div>")
+
+    for o in pk["orders"]:
+        c = o["chain"]
+        rows = [x for x in s["rows"] if x["to"] == c]
+        if not rows:
+            continue
+        out.append(f"<h3 class='mv'>{T('Buy these at {stores}', stores=bdi(L(c)))}</h3><div class='wrap'><table>"
+                   f"<thead><tr><th>{T('Product')}</th><th>{bdi(L(s['base']))}</th><th>{bdi(L(c))}</th>"
+                   f"<th>{T('You save')}</th></tr></thead><tbody>")
+        for x in rows:
+            pills = ""
+            if x["similar"]:
+                # the two generic notes of the fast fill say nothing about how the product differs
+                why = "" if x["note"].startswith(("same product as", "pack weight not")) else x["note"]
+                pills += f"<span class='pill p-sub'>{T('similar')}{': ' + bdi(why) if why else ''}</span>"
+            if x["unsure"]:
+                pills += f"<span class='pill p-bad'>{T('pack weight not confirmed')}</span>"
+            was = ("~" if x["estimated"] else "") + fmt(x["was"])
+            gain = (f"<span class='save'>{fmt(x['gain'])}</span>" if x["gain"] >= 0
+                    else f"<span class='u'>+{fmt(-x['gain'])}</span>")
+            out.append(f"<tr><td class='prod'>{bdi(names.get(x['id'], x['id']))}{pills}</td>"
+                       f"<td class='num'>{plink(s['base'], x['id'], was)}</td>"
+                       f"<td class='num'>{plink(c, x['id'], fmt(x['now']))}</td><td class='num'>{gain}</td></tr>")
+        out.append("</tbody></table></div>")
+
+    out.append("<div class='cards'>")
+    for o in pk["orders"]:
+        fee = (T("free delivery") if o["fee"] == 0 else T("delivery {amount}", amount=fmt(o['fee'])))
+        cp = f" · {bdi(o['coupon_text'])} −{fmt(o['coupon'])}" if o["coupon"] else ""
+        out.append(f"<div class='card win'><div class='top'><span class='nm'>{bdi(L(o['chain']))}</span>"
+                   f"<span class='rank'>{T('{n} items', n=len(o['ids']))}</span></div><div class='big num'>"
+                   f"{fmt(o['total'])}</div><div class='l'>{T('products {amount}', amount=fmt(o['subtotal']))}"
+                   f" · {fee}{cp}</div>"
+                   + (fee_warning(d, o) if o.get("fee_guess") else "")
+                   + f"<details><summary>{T('All items in this cart')}</summary><div class='tags'>"
+                   + "".join(f"<span class='tag'>{plink(o['chain'], i, names[i])}</span>" for i in o["ids"])
+                   + f"</div></details>{btn(o['chain'])}</div>")
+    out.append("</div>")
+    out.append(apply_box(d.get("run_id")))
+    return "".join(out)
+
+
+def fee_warning(d, o):
+    site = next((r.get("cart_total_site") for r in d["results"] if r.get("chain") == o["chain"]), None)
+    return ("<div class='note warn'>" + T("Delivery was free for the whole cart ({total}); for this smaller order it "
+                                          "may cost more. Check in the cart.", total=fmt(money(site))) + "</div>")
 
 
 def render(d):
@@ -937,7 +1092,11 @@ def render(d):
                                min=fmt(p['min_saving']))
         out.append(f"<div class='box verdict'><div class='lead'>{T('Recommendation')}</div><div class='what'>{what}</div>"
                    f"<div class='why'>{why}</div>{cov_note}"
-                   f"<div class='btns'>{''.join(btn(o['chain']) for o in pk['orders'])}</div></div>")
+                   f"<div class='btns'>"
+                   + (f"<a class='btn' href='#plan'>{T('See what moves and apply it')} ↓</a>"
+                      if len(pk['orders']) == 2 else "")
+                   + ''.join(btn(o['chain'], 'btn sec' if len(pk['orders']) == 2 else 'btn') for o in pk['orders'])
+                   + "</div></div>")
     elif d["winner"]:
         w, second = r[0], r[1]
         out.append(f"<div class='box verdict'><div class='lead'>{T('Cheapest')}</div><div class='what'>{bdi(L(w['chain']))}</div>"
@@ -1046,34 +1205,26 @@ def render(d):
 
     # one cart or two
     if p and pk and "plan" in [a for a, _, _ in nav]:
-        out.append(f"<section id='plan'><h2>{T('One cart or two?')}</h2><div class='sub'>"
+        split = split_info(d, p)
+        title = (T("Split your order and save {amount}", amount=fmt(split["saves"])) if split
+                 else T("One cart or two?"))
+        out.append(f"<section id='plan'><h2>{title}</h2><div class='sub'>"
                    + T("Each order pays its own delivery (free above the store's threshold) and must reach its minimum "
                        "order. A split is suggested only if it saves at least {amount}.", amount=fmt(p['min_saving']))
                    + "</div>")
-        if len(pk["orders"]) == 2:
+        if split:
+            out.append(split_html(d, p, split, names, plink, btn))
+        elif len(pk["orders"]) == 2:
+            # no single cart fits at all, so there is nothing to compare with: the two carts and the button
             out.append("<div class='cards'>")
             for o in pk["orders"]:
-                fee = (T("free delivery") if o["fee"] == 0 else T("delivery {amount}", amount=fmt(o['fee'])))
-                cp = f" · {bdi(o['coupon_text'])} −{fmt(o['coupon'])}" if o["coupon"] else ""
-                drop = [i for i in d["found_any"] if i in cost[o["chain"]] and i not in o["ids"]]
                 out.append(f"<div class='card win'><div class='top'><span class='nm'>{bdi(L(o['chain']))}</span>"
                            f"<span class='rank'>{T('{n} items', n=len(o['ids']))}</span></div><div class='big num'>"
-                           f"{fmt(o['total'])}</div><div class='l'>{T('products {amount}', amount=fmt(o['subtotal']))}"
-                           f" · {fee}{cp}</div>"
-                           + ("<div class='note warn'>" + T("Delivery was free for the whole cart ({total}); for this "
-                                                             "smaller order it may cost more. Check in the cart.",
-                                                             total=fmt(money(by[o['chain']].get('cart_total_site'))))
-                              + "</div>" if o.get("fee_guess") else "")
-                           + f"<div class='l' style='margin-top:6px'><b>{T('Buy here:')}</b></div><div class='tags'>"
+                           f"{fmt(o['total'])}</div><div class='tags'>"
                            + "".join(f"<span class='tag'>{plink(o['chain'], i, names[i])}</span>" for i in o["ids"])
-                           + "</div>"
-                           + ("<div class='l' style='margin-top:6px'>"
-                              + T("<b>Remove from this cart</b> (cheaper at the other store):") + "</div><div class='tags'>"
-                              + "".join(f"<span class='tag rm'>{plink(o['chain'], i, names[i])}</span>" for i in drop)
-                              + "</div>"
-                              if drop else "")
-                           + f"{btn(o['chain'])}</div>")
-            out.append("</div>")
+                           + f"</div>{btn(o['chain'])}</div>")
+            out.append("</div>" + apply_box(d.get("run_id")))
+        out.append(f"<h3 class='mv'>{T('All options compared')}</h3>")
         top = max(o["total"] for o in p["options"]) or Decimal(1)
         out.append(f"<div class='wrap'><table><thead><tr><th>{T('Option')}</th><th>{T('Total')}</th><th></th>"
                    f"<th>{T('vs best')}</th></tr></thead><tbody>")
@@ -1331,6 +1482,24 @@ def plan_summary(p):
             "pairs_blocked": p.get("pairs_blocked") or []}
 
 
+def write_split(run_dir, d, report_path):
+    """RUN/split.json: the split the page shows, for `fastshop.py split` (removed when the page shows none)."""
+    path = os.path.join(run_dir, "split.json")
+    ps = d["plan"]
+    p = ps if ps and ps.get("pick") else d["plan_exact"]
+    pk = (p or {}).get("pick")
+    if not pk or len(pk["orders"]) != 2:
+        if os.path.exists(path):
+            os.remove(path)
+        return None
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"created": dt.datetime.now().isoformat(timespec="minutes"), "report": report_path,
+                   "saves": str(p["saves"]), "total": str(pk["total"]),
+                   "orders": [{"chain": o["chain"], "item_ids": o["ids"], "total": str(o["total"])}
+                              for o in pk["orders"]]}, f, ensure_ascii=False, indent=1)
+    return path
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("run", nargs="?")
@@ -1365,6 +1534,11 @@ def main():
                                    "would be wrong. Fix the adapter (or the result file), refill, and run again.",
                           "price_broken": broken}, ensure_ascii=False, indent=1))
         return 1
+    run_dir = os.path.dirname(os.path.abspath(a.run))
+    run_id = os.path.basename(run_dir)
+    # only a real run folder (DATA/runs/<id>) can be applied later
+    if os.path.basename(os.path.dirname(run_dir)) == "runs" and re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        run["run_id"] = run_id
     d = build(run)
     out = os.path.abspath(a.out) if a.out else os.path.join(
         userdata.data_dir(), "reports", f"shop-{run['date']}-{dt.datetime.now():%H%M}.html")
@@ -1372,8 +1546,10 @@ def main():
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write(render(d))
+    split_file = write_split(run_dir, d, out) if d["run_id"] else None
     summary = {
         "report": out,
+        "split_file": split_file,
         "winner": d["winner"],
         "coverage_pct": str(d["coverage"].quantize(Decimal("1"))),
         "fees_known": d["fees_known"],

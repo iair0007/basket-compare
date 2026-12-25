@@ -43,6 +43,7 @@ use the scripts' JSON summaries and `python3 -c` to pull out the few fields you 
   - an image the user attached (photo or screenshot of a handwritten / printed list, or a receipt): read it yourself;
   - a path to a receipt image/PDF, a `basket.json`, or a text/JSON list;
   - **an existing cart**: "from my Tesco cart", "copy the @tesco cart" (any language) = source cart (step 1b).
+- "apply split <run id>" / "do the split": run step S only, then stop.
 - "keep my carts" / "don't empty the carts" = keep what is already in the carts (`CART: keep`); "put back what you
   removed" = step R only.
 - Optional words: "exact only" / "no substitutions" (similar items are on by default), "price check" / "skip price check", "no suggestions" (skip usual-items check).
@@ -451,7 +452,8 @@ Never add up money yourself; the script does it with Decimal.
    An order with `fee_unsure` had free delivery for the whole cart but the threshold is unknown: say its fee may be
    higher. The carts are not changed to follow the plan: say which items to remove from which cart (the report
    lists them per cart under "Remove from this cart").
-3. Open the page for the user: `open <report path>`.
+3. Open the page for the user: `open <report path>`. A recommended split has an "Apply this split" button on the page
+   (step S): say so when you report the split.
 4. In chat, in the user's language, at most ~12 lines from the summary: the winner and by how much **on the same
    N items**, the left-out items with where to buy each (one line), what the review fixed (one line), the plan (`plan`;
    one cart, or the split with the items per chain and the saving; if a rule or coupon changed the answer, say which), plan hints, delivery (summary `delivery`: the windows on the asked day per chain, or each chain's earliest delivery; if the
@@ -488,6 +490,23 @@ Use `RUN/removed.json` of the newest run that has one (or the run the user names
 named. In one message, one agent per chain with the chain prompt, `MODE: restore` instead of `fill`, empty ITEMS and
 CHECK, `CART: keep`, and `RESTORE: <that chain's lines>` (lowered lines come back with `qty_before`). Say per chain what
 is back and what could not be added (with its link). No comparison, no report.
+
+## S. Apply the split (only when asked: "apply split <run id>", the report's button)
+The report's button types `/basket-compare:shop apply split <run id>`; "do the split" / "fill the carts as the split says"
+mean the same for the newest run with a `split.json`. No new search, no new report. `RUN = DATA/runs/<run id>`; a run
+id is letters, digits, `-` and `_` only, and the folder must exist: otherwise say so and stop.
+1. No `RUN/split.json`: that report recommends one cart, so there is nothing to apply. Say so and stop.
+2. `basket-shop store preflight <the two chains of split.json>`; logged out: step 0b.3. Then
+   `basket-shop fast split RUN --dry-run`: it lists what each cart would get and lose.
+3. Ask once (AskUserQuestion), naming both stores, the number of items added and removed at each, the saving, and that
+   items leave the cart they are in now, the source cart of the run included. A run older than 2 days: say its prices
+   are from <date> and offer a fresh run instead. No = stop, nothing changed.
+4. `basket-shop fast split RUN`. It adds first, reads the carts back, and removes from the other cart only what arrived.
+   `error`: say it; nothing was changed. `errors` in a chain whose adds or removes did not stick: repair that adapter
+   (learn agent, 2.0), then run the same command again (it only does what is still missing).
+5. Say per store what was added and removed, the `not_moved` items (they stay where they were), the two cart totals and
+   links, that the delivery window is picked at checkout for each order, and that "put them back" restores removals.
+   Never check out.
 
 ## H. Import past orders (only when asked)
 Teaches the history from real orders, across all supermarkets. Chains: the ones named, else **every** usable chain
