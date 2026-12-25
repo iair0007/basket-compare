@@ -42,7 +42,8 @@ Works in any country and any language: on first use it finds the online supermar
 
 An HTML report in your language (right to left for Hebrew, Arabic and Persian) with:
 
-- the cheapest single cart, or a two-store split with what to remove from each cart;
+- the cheapest single cart, or a two-store split: where the saving comes from, what moves, and an **Apply this split**
+  button that hands it to Claude to do in the two carts (it asks first, never checks out);
 - every store ranked on your **whole list**, with an exact total on the items every store has beside it;
 - a product-by-product table, with links to each item on every site;
 - **delivery windows** for the day you want (today and tomorrow included), read from each store without reserving any;

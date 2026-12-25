@@ -2,6 +2,16 @@
 
 All notable changes to basket-compare. Versions follow `plugin.json`; each release is one commit and one tag.
 
+## 2.7.0 - 2026-12-25
+
+### Added
+- **The split is explained.** A recommended split now shows the sum: everything at one store, minus what is cheaper at
+  the other, plus the second delivery fee. A table lists each item that moves with both prices, and says how much of
+  the saving rests on similar or estimated products.
+- **Apply this split.** A button on the report types `/basket-compare:shop apply split <run>` into Claude Code (or copy
+  the command). After a confirmation, `basket-shop fast split` adds the items at one store, reads the cart back, and
+  removes from the other only what arrived. It never checks out.
+
 ## 2.6.1 - 2026-12-02
 
 ### Fixed
